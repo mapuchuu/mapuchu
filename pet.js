@@ -82,6 +82,10 @@
     const sx = scrollX, sy = scrollY, out = [];
     const range = document.createRange();
     for (const el of document.querySelectorAll(SELECTOR)) {
+      // Skip text that isn't shown (the book list while Latest reads is
+      // closed still has a layout, so it would be an invisible ledge)
+      if (el.closest("details:not([open])") && !el.closest("summary")) continue;
+      if (el.checkVisibility && !el.checkVisibility()) continue;
       const lines = [];
       const lineAt = (base) => {
         let L = lines.find((L) => Math.abs(L.base - base) < 4);
@@ -489,7 +493,7 @@
   });
 
   // ---- Mortar: bottom right of the page. If he ends up down there it aims
-  // at the Longyan line and fires him back up. It free-falls with the floor.
+  // at the toy box and fires him back into it. It free-falls with the floor.
   const REST_TILT = -0.7; // leaning up and left, toward the page
   const mortar = { recoil: 0, tilt: REST_TILT, y: null, vy: 0 };
   let toggledAt = -Infinity;
@@ -531,16 +535,16 @@
   }
 
   // Where to land and the launch it takes, from the muzzle at tilt a
+  // The shot goes back into the toy box: up past the top of the page and
+  // straight down into the opening.
   function solve(a) {
-    const home = homePlat();
-    if (!home) return null;
-    const m = mortarGeom(a);
+    const m = mortarGeom(a), g = boxGeom();
     const x0 = m.mx, y0 = m.my + 10;
-    const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
-    const ty = surface(home, tx) - LEG;
-    const T = Math.sqrt((2 * Math.max(0, y0 - ty)) / G) + 0.25; // peak a little above home
+    const tx = g.cx, ty = g.top - 6; // hips just over the opening
+    const peak = ty - 120; // a little above the top of the page
+    const T = Math.sqrt((2 * Math.max(0, y0 - peak)) / G) + Math.sqrt((2 * (ty - peak)) / G);
     const vx = (tx - x0) / T, vy = (ty - y0) / T - 0.5 * G * T;
-    return { home, x0, y0, tx, ty, T, angle: clamp(Math.atan2(vx, -vy), -1.2, 1.2) };
+    return { x0, y0, tx, ty, T, angle: clamp(Math.atan2(vx, -vy), -1.2, 1.2) };
   }
 
   // Inside the mortar: settle, swing the barrel round to the right angle, fire
@@ -569,7 +573,9 @@
     s.y = m.my + 10;
     s.mortarT = 0.4;
     if (!sol) { fallFree(); s.vy = -1400; return; }
-    jumpTo(sol.tx, sol.ty, sol.T, sol.home, "sit");
+    jumpTo(sol.tx, sol.ty, sol.T, "basket");
+    busy = true;
+    s.goingHome = true;
     say("wheee!", 1.2);
     if (reduce) scrollTo(scrollX, Math.max(0, sol.ty - HEAD_Y - innerHeight * 0.4));
     else s.follow = true;
@@ -793,9 +799,9 @@
 
   function air(dt) {
     const prevFeet = s.y + LEG;
-    s.vy += G * dt;
     s.x += s.vx * dt;
-    s.y += s.vy * dt;
+    s.y += s.vy * dt + 0.5 * G * dt * dt; // exact for constant gravity, so jumps land where aimed
+    s.vy += G * dt;
     if (s.spin > 0) {
       // Flip after letting go of the cursor
       const d = Math.min(s.spin, 14 * dt);
@@ -805,15 +811,25 @@
       s.w += (-s.rot * 80 - s.w * 6) * dt;
       s.rot += s.w * dt;
     }
-    if (s.target !== "box" && s.target !== "rim") {
+    if (s.target !== "box" && s.target !== "rim" && s.target !== "basket") {
       if (s.x < floor.l + 2) { s.x = floor.l + 2; s.vx = Math.abs(s.vx) * 0.5; }
       if (s.x > floor.r - 2) { s.x = floor.r - 2; s.vx = -Math.abs(s.vx) * 0.5; }
     }
-    if (s.y < 22 && s.vy < 0) { s.y = 22; s.vy = -s.vy * 0.4; }
+    if (s.y < 22 && s.vy < 0 && s.target !== "basket") { s.y = 22; s.vy = -s.vy * 0.4; }
 
     if (s.target === "box") {
       s.x += (boxGeom().cx - s.x) * Math.min(1, dt * 20);
       if (s.vy > 0 && s.y >= boxGeom().top + 21) enterBox();
+      return;
+    }
+    if (s.target === "basket") {
+      // Flying home from the mortar: the lid pops open as he comes in
+      const g = boxGeom();
+      if (!lidOpen() && s.vy > -500 && Math.abs(s.x - g.cx) < 260) openLid();
+      if (s.vy > 0 && (Math.abs(s.x - g.cx) < 6 || s.y >= g.top - 8)) {
+        if (Math.abs(s.x - g.cx) < 30) { s.target = "box"; s.vx = 0; }
+        else { s.target = null; s.goingHome = false; say("oops", 0.8); } // missed (the page moved)
+      }
       return;
     }
     if (s.target === "rim") {
@@ -933,6 +949,10 @@
           // Hands up, feet together, straight down into the box
           P.legs = [[0.04, 0], [-0.04, 0]];
           P.arms = [[2.2, 0.2], [-2.2, -0.2]];
+        } else if (s.target === "basket") {
+          // Cannonball
+          P.legs = [[1.25, 2.1], [1.05, 2.0]];
+          P.arms = [[1.1, 1.3], [0.9, 1.3]];
         } else if (s.target === "cursor") {
           P.legs = [[0.5, 1.0], [0.1, 0.7]];
           P.arms = [HANG_ARM, [-0.6, 0.4]];
