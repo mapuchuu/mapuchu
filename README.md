@@ -4,9 +4,10 @@ Plain static site: `index.html` + `style.css`, plus `pet.js` (the stick figure).
 
 The page loads the minified `pet.min.js`. After editing `pet.js`, rebuild it:
 
-    npx terser pet.js -c -m -o pet.min.js
+    ./minify.sh
 
-and bump the `?v=` number on its `<script>` tag in `index.html`.
+That regenerates `pet.min.js` with terser and bumps the `?v=` number on its
+`<script>` tag in `index.html` so browsers fetch the new file. (Needs Node.)
 
 ## Run locally
 
