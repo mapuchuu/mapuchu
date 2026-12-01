@@ -205,7 +205,7 @@
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
     rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
@@ -417,6 +417,7 @@
     s.intent = null;
     s.spin = 0;
     s.goingHome = true;
+    if (offscreen()) { teleportHome(); return; }
     s.dir = g.cx >= s.x ? 1 : -1;
     const go = () => {
       const d = Math.hypot(g.cx - s.x, g.top - s.y);
@@ -427,6 +428,22 @@
       if (s.mode === "sit") stand(s.plat);
       say("!", 0.4);
       crouchThen(go, 0.2);
+    }
+  }
+
+  // Out of sight when called home: blink onto the rim of the box instead
+  function offscreen() {
+    const top = s.y - HEAD_Y - HEAD_R - scrollY, bottom = s.y + LEG - scrollY, x = s.x - scrollX;
+    return bottom < 0 || top > innerHeight || x < -10 || x > innerWidth + 10;
+  }
+  const TELE = 0.3; // seconds to materialize
+  function teleportHome() {
+    const g = boxGeom();
+    setMode("tele");
+    Object.assign(s, { x: g.cx, y: g.top - LEG, vx: 0, vy: 0, w: 0, rot: 0, dir: 1, spin: 0, plat: null, target: null, intent: null, follow: false, bubble: null });
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + rand(-0.2, 0.2), v = rand(70, 140);
+      parts.push({ kind: "spark", x: g.cx + Math.cos(a) * 3, y: g.top - 11 + Math.sin(a) * 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.8, life: 0.55, max: 0.55 });
     }
   }
 
@@ -626,6 +643,9 @@
       case "held": return held(dt);
       case "hang": return hang(dt);
       case "perch": return perch(dt);
+      case "tele":
+        if (s.modeT >= TELE + 0.12) { setMode("perch"); s.timer = 0.5; say(pick(["bye!", "night!", "later!"]), 0.7); }
+        return;
       case "air": return air(dt);
       case "sit": return sit(dt);
       case "loaded": return loaded(dt);
@@ -954,6 +974,10 @@
         P.head = [0.8, 0.6];
         break;
       }
+      case "tele":
+        P.arms = [[1.7, 0.3], [-1.7, -0.3]];
+        P.head = [0, 0];
+        break;
       case "perch": {
         // Standing on the rim, waving goodbye
         P.arms = [wave(t), [-0.12, 0.15]];
@@ -1053,6 +1077,23 @@
       }
     }
     ctx.translate(ox, oy);
+    if (s.mode === "tele") {
+      const k = clamp(s.modeT / TELE, 0, 1), f = LEG - P.dy; // f: his feet
+      // A thin beam that fades as he appears
+      ctx.save();
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, f - 60 * (1 - k * 0.5));
+      ctx.lineTo(0, f);
+      ctx.stroke();
+      ctx.restore();
+      const e = 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2; // overshoots a touch, then settles
+      ctx.translate(0, f);
+      ctx.scale(0.25 + 0.75 * k, Math.max(0.01, e));
+      ctx.translate(0, -f);
+    }
     ctx.rotate(s.rot);
     ctx.scale(s.dir, 1);
     ctx.strokeStyle = ink;
@@ -1178,6 +1219,12 @@
       ctx.globalAlpha = k;
       ctx.beginPath();
       if (q.kind === "sweat") { ctx.arc(x, y, 1.2, 0, Math.PI * 2); ctx.fill(); }
+      else if (q.kind === "spark") {
+        const r = 1 + 1.6 * k;
+        ctx.moveTo(x - r, y); ctx.lineTo(x + r, y);
+        ctx.moveTo(x, y - r); ctx.lineTo(x, y + r);
+        ctx.stroke();
+      }
       else { ctx.arc(x, y, 1 + (1 - k) * 2.5, 0, Math.PI * 2); ctx.stroke(); }
     }
     ctx.restore();
