@@ -1,0 +1,32 @@
+:root {
+  --ink: #000000;
+  --muted: #6b6b6b;
+  --bg: #ffffff;
+  --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  --sans: Inter, -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/26px var(--sans); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 640px; margin: 0 auto; padding: 64px 24px 80px; }
+h1 { margin: 0; font: 600 28px/1.6 var(--serif); letter-spacing: -0.7px; }
+h1 a { color: inherit; text-decoration: none; }
+.links { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 4px; font-size: 14px; }
+.links a { color: var(--muted); font-weight: 400; }
+.links a:hover { color: var(--ink); }
+.now { margin: 36px 0 0; }
+h2 { font: 600 16px/26px var(--sans); margin: 36px 0 12px; }
+ul { margin: 0; padding-left: 20px; }
+li { margin: 0 0 10px; }
+b { font-weight: 500; }
+a { color: var(--ink); font-weight: 500; text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.when { color: var(--muted); white-space: nowrap; }
+.books { margin-top: 36px; }
+.books summary { font-weight: 600; cursor: pointer; list-style: none; }
+.books summary::-webkit-details-marker { display: none; }
+.books summary::after { content: " +"; color: var(--muted); font-weight: 400; }
+.books[open] summary::after { content: " \2212"; }
+.books ul { list-style: none; padding: 0; margin-top: 12px; }
+.books li { margin: 0 0 6px; }
+.by { color: var(--muted); margin-left: 8px; }
+.eye { height: 0.68em; width: auto; vertical-align: -0.07em; margin-left: 4px; }
