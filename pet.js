@@ -335,6 +335,8 @@
   // at the Longyan line and fires him back up. It free-falls with the floor.
   const REST_TILT = -0.7; // leaning up and left, toward the page
   const mortar = { recoil: 0, tilt: REST_TILT, y: null, vy: 0 };
+  let toggledAt = -Infinity;
+  document.addEventListener("toggle", () => { toggledAt = performance.now(); }, true);
   function mortarGeom(a = mortar.tilt) {
     const x = root.clientWidth + scrollX - 44, y = mortar.y ?? floor.y;
     if (s.mode === "loaded" && s.modeT < 0.3) a += Math.sin(s.t * 60) * 0.04; // rattle as he drops in
@@ -348,6 +350,9 @@
       if (Math.abs(mortar.tilt - REST_TILT) < 0.002) mortar.tilt = REST_TILT;
     }
     if (mortar.y == null || mortar.y > floor.y) { mortar.y = floor.y; mortar.vy = 0; return; }
+    // It only falls when Latest reads opens; other layout shifts (fonts
+    // loading, resizing) just put it on the new floor.
+    if (mortar.y < floor.y && mortar.vy === 0 && performance.now() - toggledAt > 1500) { mortar.y = floor.y; mortar.vy = 0; return; }
     if (mortar.y < floor.y) {
       mortar.vy += G * dt;
       mortar.y = Math.min(floor.y, mortar.y + mortar.vy * dt);

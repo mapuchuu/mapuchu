@@ -1,5 +1,7 @@
 # Matthew Chu, personal site
 
+Live at https://mapuchu.com (GitHub Pages; the domain is set by `CNAME`, DNS is on Cloudflare).
+
 Plain static site: `index.html` + `style.css`, plus `pet.js` (the stick figure).
 
 The page loads the minified `pet.min.js`. After editing `pet.js`, rebuild it:
