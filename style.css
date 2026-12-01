@@ -26,7 +26,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .books summary::-webkit-details-marker { display: none; }
 .books summary::after { content: " +"; color: var(--muted); font-weight: 400; }
 .books[open] summary::after { content: " \2212"; }
-.books ul { list-style: none; padding: 0; margin-top: 12px; }
+.books ul { margin-top: 12px; }
 .books li { margin: 0 0 6px; }
 .by { color: var(--muted); margin-left: 8px; }
 .eye { height: 0.68em; width: auto; vertical-align: -0.07em; margin-left: 4px; }
