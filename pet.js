@@ -187,7 +187,7 @@
     mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
-    rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0,
+    rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
     plat: null, target: null, intent: null, after: null, launch: null,
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
@@ -404,7 +404,18 @@
     if (!sol) { fallFree(); s.vy = -1400; return; }
     jumpTo(sol.tx, sol.ty, sol.T, sol.home, "sit");
     say("wheee!", 1.2);
+    if (reduce) scrollTo(scrollX, Math.max(0, sol.ty - HEAD_Y - innerHeight * 0.4));
+    else s.follow = true;
   }
+
+  // After a mortar shot, scroll up with him until he's home (any scroll,
+  // key or touch from the visitor hands control back)
+  function followCam(dt) {
+    const want = Math.max(0, s.y - HEAD_Y - innerHeight * 0.4);
+    if (want >= scrollY - 0.5) { if (s.mode !== "air") s.follow = false; return; }
+    scrollTo(scrollX, scrollY + (want - scrollY) * Math.min(1, dt * 10));
+  }
+  for (const ev of ["wheel", "touchstart", "keydown"]) addEventListener(ev, () => { s.follow = false; }, { passive: true });
 
   function drawMortar() {
     const m = mortarGeom();
@@ -457,6 +468,7 @@
     maybeCloseLid();
     stepMortar(dt);
     if (s.mortarT > 0) s.mortarT -= dt;
+    if (s.follow) followCam(dt);
 
     switch (s.mode) {
       case "boxed": return;
@@ -1008,6 +1020,7 @@
     s.intent = null;
     s.sleep = false;
     s.overBox = false;
+    s.follow = false;
     s.w = 0;
     s.heldT = 0;
     s.sweatT = 0;
