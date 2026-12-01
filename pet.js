@@ -1,7 +1,8 @@
 // A tiny stick figure who lives in the toy box next to the name.
-// Press the red button and he pops out, lands on the "now" line and sits on
-// its edge. He walks and sits on the tops of text lines, watches the cursor,
-// dozes off, and can be picked up by the head, swung and thrown.
+// Press the red button and he springs out like a jack-in-the-box, lands on
+// the "now" line and sits on its edge. He walks on the actual tops of the
+// letters, crawls where lines are packed close together, watches the cursor,
+// dozes off, and panics when you pick him up by the head.
 // Press the button again and he jumps back in.
 (() => {
   const box = document.querySelector(".toybox");
@@ -33,16 +34,32 @@
   // Body (px). Hip is the origin; y grows downward.
   const THIGH = 7, SHIN = 7, LEG = 14, UPPER = 5, FORE = 5;
   const NECK = 11, SHOULDER = 9.5, HEAD_Y = 15.5, HEAD_R = 4.5;
-  const G = 2200, SPEED = 30;
+  const G = 2200, WALK = 30, CRAWL = 14, TIGHT = 30;
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const chance = (p) => Math.random() < p;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
+  const lerp = (a, b, k) => a + (b - a) * k;
 
-  // ---- Platforms: the top of every line of text, in document coordinates ----
+  // ---- Ground: the real top of every letter, in document coordinates ----
+  // The browser only gives a box per line, whose top sits above the letters.
+  // Canvas text metrics give each glyph's ink height above the baseline.
+  const mctx = document.createElement("canvas").getContext("2d");
+  const glyphCache = new Map();
+  function glyph(font, ch) {
+    const key = font + "\u0000" + ch;
+    let v = glyphCache.get(key);
+    if (!v) {
+      mctx.font = font;
+      const m = mctx.measureText(ch);
+      v = [m.actualBoundingBoxAscent, m.fontBoundingBoxAscent];
+      glyphCache.set(key, v);
+    }
+    return v;
+  }
+
   const SELECTOR = "h1, .links, .now, main h2, main li, .books summary";
-  const LIFT = 2; // from the text box top down to where the glyphs start
   let plats = [], floor = { floor: true, l: 6, r: 600, y: 600 };
 
   function measure() {
@@ -50,28 +67,81 @@
     const range = document.createRange();
     for (const el of document.querySelectorAll(SELECTOR)) {
       const lines = [];
-      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-        if (!n.textContent.trim()) continue;
-        range.selectNodeContents(n);
-        for (const q of range.getClientRects()) {
-          if (q.width < 1 || q.height < 4) continue;
-          const L = lines.find((L) => Math.abs(L.t - q.top) < 6);
-          if (L) { L.l = Math.min(L.l, q.left); L.r = Math.max(L.r, q.right); L.t = Math.min(L.t, q.top); L.b = Math.max(L.b, q.bottom); }
-          else lines.push({ l: q.left, r: q.right, t: q.top, b: q.bottom });
+      const lineAt = (base) => {
+        let L = lines.find((L) => Math.abs(L.base - base) < 4);
+        if (!L) lines.push((L = { base, segs: [] }));
+        return L;
+      };
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const text = n.textContent;
+        if (!text.trim()) continue;
+        const cs = getComputedStyle(n.parentElement);
+        const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        for (let i = 0; i < text.length; ) {
+          const len = text.codePointAt(i) > 0xffff ? 2 : 1;
+          const ch = text.slice(i, i + len);
+          if (!/\s/.test(ch)) {
+            range.setStart(n, i);
+            range.setEnd(n, i + len);
+            const q = range.getClientRects()[0];
+            if (q && q.width > 0.5) {
+              const [asc, fontAsc] = glyph(font, ch);
+              const base = q.top + fontAsc;
+              lineAt(base).segs.push({ l: q.left + sx, r: q.right + sx, top: base - asc + sy });
+            }
+          }
+          i += len;
         }
       }
-      // Inline images (the Longyan eye) extend the line they sit in
+      // Inline images (the Longyan eye) are ground too
       for (const img of el.querySelectorAll("img")) {
-        const q = img.getBoundingClientRect(), cy = (q.top + q.bottom) / 2;
-        const L = lines.find((L) => cy > L.t && cy < L.b);
-        if (L) { L.l = Math.min(L.l, q.left); L.r = Math.max(L.r, q.right); }
+        const q = img.getBoundingClientRect();
+        if (!q.width) continue;
+        const L = lines.find((L) => L.base > q.top - 2 && L.base < q.bottom + 6);
+        if (L) L.segs.push({ l: q.left + sx, r: q.right + sx, top: q.top + sy });
       }
-      for (const L of lines) out.push({ el, l: L.l + sx, r: L.r + sx, y: L.t + sy + LIFT });
+      for (const L of lines) {
+        if (!L.segs.length) continue;
+        L.segs.sort((a, b) => a.l - b.l);
+        out.push({
+          el,
+          l: L.segs[0].l,
+          r: Math.max(...L.segs.map((g) => g.r)),
+          y: Math.min(...L.segs.map((g) => g.top)),
+          base: L.base + sy,
+          segs: L.segs,
+        });
+      }
     }
     plats = out;
     floor = { floor: true, l: 6, r: root.clientWidth - 6, y: Math.max(root.scrollHeight, innerHeight) - 2 };
     rebind();
+  }
+
+  // Height of the ground under x: the tallest letter under his feet,
+  // bridging the small gaps between words.
+  function surface(p, x, hw = 3) {
+    if (p.floor) return p.y;
+    let best = Infinity, left = null, right = null;
+    for (const g of p.segs) {
+      if (g.r < x - hw) { left = g; continue; }
+      if (g.l > x + hw) { right = g; break; }
+      best = Math.min(best, g.top);
+    }
+    if (best === Infinity) best = Math.min(left ? left.top : Infinity, right ? right.top : Infinity);
+    return best === Infinity ? p.y : best;
+  }
+
+  // Space between the ground under x and the line of text above it
+  function headroom(p, x) {
+    const top = surface(p, x);
+    let above = -Infinity;
+    for (const q of plats) {
+      if (q === p || q.base >= top - 1 || q.r < x - 8 || q.l > x + 8) continue;
+      above = Math.max(above, q.base);
+    }
+    return above === -Infinity ? Infinity : top - (above + 4);
   }
 
   // After a layout change, put him back on the same line of the same element
@@ -85,38 +155,52 @@
       p = same.reduce((a, b) => (Math.abs(b.y - old.y) < Math.abs(a.y - old.y) ? b : a));
     }
     s.plat = p;
-    if (s.mode === "sit") { s.x = edgeX(p, s.dir); s.y = p.y; }
-    else { s.x = clamp(s.x, p.l + 3, p.r - 3); s.y = p.y - LEG; }
+    if (s.mode === "sit") { s.x = edgeX(p, s.dir); s.y = surface(p, s.x, 2); }
+    else { s.x = clamp(s.x, p.l + 3, p.r - 3); s.y = surface(p, s.x) - LEG; }
   }
 
   const homePlat = () => {
     const mine = plats.filter((p) => p.el === nowEl);
-    const a = homeLink && homeLink.getBoundingClientRect();
-    if (!a) return mine[0];
-    const ay = a.top + scrollY;
-    return mine.reduce((best, p) => (Math.abs(p.y - ay) < Math.abs(best.y - ay) ? p : best), mine[0]);
+    if (!mine.length) return null;
+    const ay = homeLink.getBoundingClientRect().bottom + scrollY;
+    return mine.reduce((best, p) => (Math.abs(p.base - ay) < Math.abs(best.base - ay) ? p : best));
   };
 
   function boxGeom() {
     const r = crate.getBoundingClientRect();
     return { cx: r.left + r.width / 2 + scrollX, top: r.top + scrollY };
   }
+  const lidOpen = () => box.classList.contains("open");
+  function openLid() {
+    box.classList.add("open");
+    box.setAttribute("aria-pressed", "true");
+    box.setAttribute("aria-label", "Put the little guy back");
+  }
+  function closeLid() {
+    box.classList.remove("open");
+    box.setAttribute("aria-pressed", s.mode === "boxed" ? "false" : "true");
+    box.setAttribute("aria-label", s.mode === "boxed" ? "Let the little guy out" : "Put the little guy back");
+  }
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | walk | idle | sit | crouch | air | land | dizzy | held
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
-    rot: 0, w: 0,
-    plat: null, target: null, intent: null, after: null,
+    rot: 0, w: 0, ck: 0, // ck: 0 = upright, 1 = crawling
+    plat: null, target: null, intent: null, after: null, launch: null,
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
+    heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99,
   };
+  const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
+  let parts = [];
+  let busy = false; // box animation in progress
 
   function setMode(m) { s.mode = m; s.modeT = 0; }
   function say(text, dur = 0.7) { s.bubble = text; s.bubbleT = dur; }
-  function stand(p) { s.plat = p; s.y = p.y - LEG; }
+  function stand(p) { s.plat = p; s.y = surface(p, s.x) - LEG; }
   function edgeX(p, dir) { return dir > 0 ? p.r - 2 : p.l + 2; }
 
   function idle(kind, dur) { setMode("idle"); s.kind = kind; s.timer = dur ?? rand(1.2, 3.5); }
@@ -124,7 +208,7 @@
   function sitAtEdge() {
     setMode("sit");
     s.x = edgeX(s.plat, s.dir);
-    s.y = s.plat.y;
+    s.y = surface(s.plat, s.x, 2);
     s.sleep = false;
     s.intent = null;
     s.timer = s.plat.el === nowEl ? rand(14, 30) : rand(6, 14);
@@ -145,7 +229,7 @@
     if (reduce) { idle("stand", Infinity); return; }
     if (chance(0.12) && tryJumpUp()) return;
     if (s.mode === "walk" || chance(0.35)) {
-      idle(pick(["stand", "stand", "look", "look", "stretch", "scratch"]));
+      idle(s.ck > 0.5 ? "look" : pick(["stand", "stand", "look", "look", "stretch", "scratch"]));
       return;
     }
     walkOn(chance(0.4) ? -s.dir : s.dir);
@@ -159,7 +243,7 @@
     const p = pick(opts);
     const tx = clamp(s.x + rand(-60, 60), p.l + 8, p.r - 8);
     s.dir = tx >= s.x ? 1 : -1;
-    crouchThen(() => jumpTo(tx, p.y - LEG, 0.55, p), 0.22);
+    crouchThen(() => jumpTo(tx, surface(p, tx) - LEG, 0.55, p), 0.22);
     return true;
   }
 
@@ -176,12 +260,16 @@
   // Glance at the cursor when it comes close; sometimes wave
   function notice() {
     if (ptr.sx == null || s.t - s.lastNotice < 8 || s.t - s.lastMove > 1) return false;
-    const dx = ptr.sx + scrollX - s.x, dy = ptr.sy + scrollY - (s.y - HEAD_Y);
-    if (dx * dx + dy * dy > 110 * 110) return false;
+    if (!cursorNear(110)) return false;
     s.lastNotice = s.t;
-    s.dir = dx >= 0 ? 1 : -1;
-    idle(chance(0.5) ? "wave" : "look", 1.6);
+    s.dir = ptr.sx + scrollX >= s.x ? 1 : -1;
+    idle(s.ck < 0.5 && chance(0.5) ? "wave" : "look", 1.6);
     return true;
+  }
+  function cursorNear(r) {
+    if (ptr.sx == null) return false;
+    const dx = ptr.sx + scrollX - s.x, dy = ptr.sy + scrollY - (s.y - HEAD_Y);
+    return dx * dx + dy * dy < r * r;
   }
 
   // ---- Box ----
@@ -189,20 +277,26 @@
     measure();
     const home = homePlat();
     if (!home) return;
-    box.classList.add("open");
-    box.setAttribute("aria-pressed", "true");
-    box.setAttribute("aria-label", "Put the little guy back");
+    busy = true;
+    openLid();
     const g = boxGeom();
-    Object.assign(s, { x: g.cx, y: g.top + 22, vx: 0, vy: 0, rot: 0, w: 0, dir: 1, sleep: false, bubble: null, impact: 0 });
-    const a = homeLink.getBoundingClientRect();
-    const tx = clamp(a.left + scrollX + 12, home.l + 6, home.r - 30);
-    if (reduce) { stand(home); s.dir = 1; sitAtEdge(); return; }
-    // Wait for the lid to open, then spring out
-    crouchThen(() => jumpTo(tx, home.y - LEG, 0.55, home, "sit"), 0.14);
+    Object.assign(s, { x: g.cx, y: g.top + 22, vx: 0, vy: 0, rot: 0, w: 0, ck: 0, dir: 1, sleep: false, bubble: null, impact: 0, plat: null });
+    parts = [];
+    const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
+    if (reduce) { s.x = tx; stand(home); sitAtEdge(); return; }
+    spring.L = 0;
+    spring.v = 0;
+    spring.target = 0;
+    spring.hold = 0;
+    s.launch = { tx, home };
+    setMode("spring");
+    s.timer = 0.34; // let the lid swing open first
   }
 
   function putBack() {
     if (reduce) { enterBox(); return; }
+    busy = true;
+    openLid();
     const g = boxGeom();
     s.sleep = false;
     s.intent = null;
@@ -223,12 +317,12 @@
     setMode("boxed");
     s.plat = null;
     s.target = null;
-    box.classList.remove("open");
-    box.setAttribute("aria-pressed", "false");
-    box.setAttribute("aria-label", "Let the little guy out");
+    busy = false;
+    setTimeout(closeLid, 60);
   }
 
   box.addEventListener("click", () => {
+    if (busy) return;
     if (s.mode === "boxed") letOut();
     else if (s.mode !== "held") putBack();
   });
@@ -239,11 +333,20 @@
     s.modeT += dt;
     if (s.bubble && (s.bubbleT -= dt) <= 0) s.bubble = null;
     if ((s.blinkT -= dt) < -0.13) s.blinkT = rand(2, 6);
+    stepSpring(dt);
+    stepParts(dt);
+    maybeCloseLid();
 
     switch (s.mode) {
       case "boxed": return;
+      case "spring": return riding(dt);
       case "held": return held(dt);
       case "air": return air(dt);
+      case "sit": return sit(dt);
+    }
+    // Everything else stands on a line of text
+    ground(dt);
+    switch (s.mode) {
       case "crouch":
         if ((s.timer -= dt) <= 0) s.after();
         return;
@@ -256,13 +359,55 @@
       case "dizzy":
         if ((s.timer -= dt) <= 0) afterLanding();
         return;
-      case "sit": return sit(dt);
       case "walk": return walk(dt);
       case "idle":
         s.timer -= dt;
         if (s.kind !== "wave" && s.kind !== "look" && notice()) return;
         if (s.timer <= 0) choose();
         return;
+    }
+  }
+
+  // Follow the letter tops, and get down on all fours under a low ceiling
+  function ground(dt) {
+    const ty = surface(s.plat, s.x) - LEG;
+    s.y += (ty - s.y) * Math.min(1, dt * 30);
+    const tight = headroom(s.plat, s.x) < TIGHT ? 1 : 0;
+    s.ck += (tight - s.ck) * Math.min(1, dt * 6);
+  }
+
+  function stepSpring(dt) {
+    if (spring.hold > 0 && (spring.hold -= dt) <= 0) { spring.target = 0; spring.k = 220; spring.damp = 12; }
+    const a = spring.k * (spring.target - spring.L) - spring.damp * spring.v;
+    spring.v += a * dt;
+    spring.L += spring.v * dt;
+    if (spring.L < 0) { spring.L = 0; spring.v = -spring.v * 0.35; }
+  }
+
+  // Close the lid once he's out and the spring has settled back down
+  function maybeCloseLid() {
+    if (!busy || s.mode === "spring" || s.mode === "boxed" || s.target === "box") return;
+    if (spring.target !== 0 || spring.L > 0.5 || Math.abs(spring.v) > 20) return;
+    const g = boxGeom();
+    if (Math.abs(s.x - g.cx) < 20 && s.y + LEG > g.top - 4) return;
+    busy = false;
+    closeLid();
+  }
+
+  // Standing on the spring as it shoots up out of the box
+  function riding(dt) {
+    const g = boxGeom();
+    s.timer -= dt;
+    if (s.timer <= 0 && spring.target === 0) { spring.target = 62; spring.k = 380; spring.damp = 7; }
+    s.x = g.cx;
+    s.y = g.top + 36 - spring.L - LEG;
+    // He leaves partway up; the spring keeps going, sticks up and wobbles, then slides back in
+    if (spring.target > 0 && spring.L >= 40) {
+      const { tx, home } = s.launch;
+      jumpTo(tx, surface(home, tx) - LEG, 0.45, home, "sit");
+      spring.damp = 3.5;
+      spring.hold = 0.9;
+      say("ta-da!", 0.8);
     }
   }
 
@@ -279,8 +424,9 @@
 
   function walk(dt) {
     const p = s.plat;
-    s.x += s.dir * SPEED * dt;
-    s.p += (Math.PI * SPEED * dt) / 12;
+    const speed = lerp(WALK, CRAWL, s.ck);
+    s.x += s.dir * speed * dt;
+    s.p += (Math.PI * speed * dt) / lerp(12, 6, s.ck);
     s.timer -= dt;
     const lo = p.l + 3, hi = p.r - 3;
     if (s.dir > 0 ? s.x >= hi : s.x <= lo) { s.x = clamp(s.x, lo, hi); atEdge(); return; }
@@ -298,26 +444,35 @@
     }
     if (s.timer > 0 || reduce) return;
     if (chance(s.plat.el === nowEl ? 0.2 : 0.45)) {
-      stand(s.plat);
       s.dir *= -1;
       s.x += s.dir * 4;
+      stand(s.plat);
       walkOn(s.dir, rand(1.5, 4));
     } else s.timer = rand(6, 14);
   }
 
-  function cursorNear(r) {
-    if (ptr.sx == null) return false;
-    const dx = ptr.sx + scrollX - s.x, dy = ptr.sy + scrollY - (s.y - HEAD_Y);
-    return dx * dx + dy * dy < r * r;
-  }
-
   function held(dt) {
+    s.heldT += dt;
+    const panic = s.heldT < 2.6;
     const { vx } = pointerVelocity();
-    const target = clamp(vx * 0.0015, -0.9, 0.9);
-    s.w += ((target - s.rot) * 140 - s.w * 9) * dt;
+    const target = clamp(vx * 0.0022, -1.3, 1.3);
+    s.w += ((target - s.rot) * 120 - s.w * (panic ? 4.5 : 7)) * dt;
     s.rot += s.w * dt;
-    s.x = ptr.sx + scrollX - HEAD_Y * Math.sin(s.rot);
-    s.y = ptr.sy + scrollY + HEAD_Y * Math.cos(s.rot);
+    if (panic && !reduce) s.rot += (Math.random() - 0.5) * 0.05; // trembling
+    const hx = ptr.sx + scrollX, hy = ptr.sy + scrollY;
+    s.x = hx - HEAD_Y * Math.sin(s.rot);
+    s.y = hy + HEAD_Y * Math.cos(s.rot);
+    if (panic) {
+      if ((s.sweatT -= dt) <= 0 && !reduce) {
+        s.sweatT = rand(0.1, 0.22);
+        const side = chance(0.5) ? -1 : 1;
+        parts.push({ kind: "sweat", x: hx + side * 4, y: hy - 3, vx: side * rand(40, 100), vy: -rand(60, 140), life: 0.6, max: 0.6 });
+      }
+      if (Math.abs(vx) > 1000 && !s.bubble) say(pick(["AAAA!", "whoa!!", "nooo", "help!"]), 0.6);
+    } else if (!s.limp) {
+      s.limp = true;
+      say("...", 1.4);
+    }
   }
 
   function air(dt) {
@@ -327,6 +482,7 @@
     s.y += s.vy * dt;
     s.w += (-s.rot * 80 - s.w * 6) * dt;
     s.rot += s.w * dt;
+    s.ck += (0 - s.ck) * Math.min(1, dt * 6);
     if (s.target !== "box") {
       if (s.x < floor.l + 2) { s.x = floor.l + 2; s.vx = Math.abs(s.vx) * 0.5; }
       if (s.x > floor.r - 2) { s.x = floor.r - 2; s.vx = -Math.abs(s.vx) * 0.5; }
@@ -341,7 +497,9 @@
     const feet = s.y + LEG;
     const cands = s.target ? [s.target, floor] : [...plats, floor];
     for (const p of cands) {
-      if (prevFeet <= p.y + 0.5 && feet >= p.y && (p.floor || (s.x >= p.l && s.x <= p.r))) { land(p); return; }
+      if (!p.floor && (s.x < p.l || s.x > p.r)) continue;
+      const top = surface(p, s.x);
+      if (prevFeet <= top + 0.5 && feet >= top) { land(p); return; }
     }
     if (s.target && s.y > s.target.y + 80) s.target = null; // missed: land anywhere
   }
@@ -350,18 +508,49 @@
     s.impact = Math.max(s.impact, s.vy);
     stand(p);
     if (s.vy > 1100) { s.vy *= -0.3; s.vx *= 0.5; s.plat = null; return; } // bounce
+    if (s.vy > 500 && !reduce) {
+      for (const side of [-1, -1, 1, 1]) {
+        parts.push({ kind: "dust", x: s.x + side * 3, y: s.y + LEG - 1, vx: side * rand(25, 60), vy: -rand(0, 15), life: 0.4, max: 0.4 });
+      }
+    }
     s.vx = s.vy = s.rot = s.w = 0;
     s.target = null;
+    s.ck = headroom(p, s.x) < TIGHT ? 1 : 0;
     setMode("land");
     s.timer = 0.28;
+  }
+
+  function stepParts(dt) {
+    for (const q of parts) {
+      if (q.kind === "sweat") q.vy += 900 * dt;
+      else { q.vx *= 1 - 6 * dt; q.vy *= 1 - 6 * dt; }
+      q.x += q.vx * dt;
+      q.y += q.vy * dt;
+      q.life -= dt;
+    }
+    parts = parts.filter((q) => q.life > 0);
   }
 
   // ---- Poses ----
   // legs: [thigh angle, knee bend]; arms: [upper angle, elbow bend].
   // Angles are from straight down; positive points the way he faces.
+  function crawlPose(moving) {
+    const a = moving ? Math.sin(s.p) * 0.3 : 0;
+    return {
+      lean: 1.4, head: [-1.5, -2.5],
+      legs: [[0.1 + a, 1.65], [0.1 - a, 1.65]],
+      arms: [[0.55 - a, -0.9], [0.55 + a, -0.9]],
+    };
+  }
+  function blend(A, B, k) {
+    if (k < 0.01) return A;
+    const mix = (x, y) => x.map((v, i) => Array.isArray(v) ? mix(v, y[i]) : lerp(v, y[i], k));
+    return { ...A, lean: lerp(A.lean, B.lean, k), head: mix(A.head, B.head), legs: mix(A.legs, B.legs), arms: mix(A.arms, B.arms) };
+  }
+
   function pose() {
     const t = s.t;
-    const P = {
+    let P = {
       lean: 0.02, head: [0, 0.35 * Math.sin(t * 2.2)], ground: true, dy: 0,
       legs: [[0.08, 0.05], [-0.08, 0.05]],
       arms: [[0.12, 0.15], [-0.12, 0.15]],
@@ -373,6 +562,7 @@
         P.arms = [[-a * 0.8, 0.35], [a * 0.8, 0.35]];
         P.lean = 0.07;
         P.head = [0, 0];
+        P = blend(P, crawlPose(true), s.ck);
         break;
       }
       case "idle":
@@ -387,6 +577,7 @@
           P.arms = [[2.0, 2.2 + 0.25 * Math.sin(t * 22)], [-0.12, 0.15]];
           P.head = [0.4, 0.3];
         }
+        P = blend(P, crawlPose(false), s.ck);
         break;
       case "crouch":
       case "land":
@@ -394,11 +585,19 @@
         P.arms = [[0.7, 0.5], [-0.3, 0.5]];
         P.lean = 0.25;
         P.head = [0, 0];
+        P = blend(P, crawlPose(false), s.ck);
         break;
       case "dizzy":
         P.lean = 0.12 * Math.sin(t * 5);
         P.arms = [[0.3 + 0.1 * Math.sin(t * 5), 0.2], [-0.3, 0.2]];
         P.legs = [[0.12, 0.15], [-0.12, 0.15]];
+        P = blend(P, crawlPose(false), s.ck);
+        break;
+      case "spring":
+        P.ground = false;
+        P.legs = [[0.35, 0.7], [-0.2, 0.5]];
+        P.arms = [[2.5, 0.3], [-2.5, 0.3]];
+        P.head = [0, 0];
         break;
       case "air":
         P.ground = false;
@@ -414,9 +613,19 @@
       case "held": {
         P.ground = false;
         P.head = [0, 0];
-        const k = Math.sin(t * 15);
-        P.legs = [[0.2 + 0.4 * k, 0.5 + 0.4 * k], [-0.2 - 0.4 * k, 0.5 - 0.4 * k]];
-        P.arms = [[2.2 + 0.3 * Math.sin(t * 17), 0.4], [-2.2 - 0.3 * Math.sin(t * 17 + 1), 0.4]];
+        if (s.heldT < 2.6) {
+          // Kicking and flailing
+          const k = Math.sin(t * 22);
+          P.legs = [[0.15 + 0.6 * k, 0.3 + 0.9 * Math.max(0, k)], [0.15 - 0.6 * k, 0.3 + 0.9 * Math.max(0, -k)]];
+          P.arms = [
+            [1.95 + 0.5 * Math.sin(t * 19), 0.5 + 0.5 * Math.sin(t * 23)],
+            [-1.95 - 0.5 * Math.sin(t * 17 + 1), -0.5 - 0.5 * Math.sin(t * 21)],
+          ];
+        } else {
+          // Given up
+          P.legs = [[0.05 + 0.08 * Math.sin(t * 2), 0.1], [-0.05, 0.12]];
+          P.arms = [[0.15, 0.1], [-0.15, 0.1]];
+        }
         break;
       }
       case "sit": {
@@ -439,31 +648,68 @@
       }
     }
     if (P.ground) {
-      let maxFoot = 0;
-      for (const [th, b] of P.legs) maxFoot = Math.max(maxFoot, THIGH * Math.cos(th) + SHIN * Math.cos(th - b));
-      P.dy = LEG - maxFoot;
+      // Lowest of feet, knees and hands touches the ground
+      let low = 0;
+      for (const [th, b] of P.legs) {
+        const ky = THIGH * Math.cos(th);
+        low = Math.max(low, ky, ky + SHIN * Math.cos(th - b));
+      }
+      const shy = -Math.cos(P.lean) * SHOULDER;
+      for (const [u, f] of P.arms) low = Math.max(low, shy + UPPER * Math.cos(u) + FORE * Math.cos(u + f));
+      P.dy = LEG - low;
     }
     return P;
   }
 
   // ---- Drawing ----
+  function clipToBox() {
+    if (!lidOpen()) return;
+    const g = boxGeom();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, g.top - scrollY);
+    ctx.clip();
+  }
+
+  function drawSpring() {
+    if (spring.L < 0.5 && s.mode !== "spring") return;
+    const g = boxGeom();
+    const x = g.cx - scrollX, base = g.top + 36 - scrollY, top = base - spring.L;
+    const sway = s.mode === "spring" ? 0 : Math.sin(s.t * 24) * Math.min(4, Math.abs(spring.v) * 0.02 + (spring.hold > 0 ? 1.5 : 0));
+    ctx.save();
+    clipToBox();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    const N = 16;
+    for (let i = 0; i <= N; i++) {
+      const k = i / N;
+      const zig = i === 0 || i === N ? 0 : i % 2 ? 3.5 : -3.5;
+      const px = x + zig + sway * k, py = base - spring.L * k;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.moveTo(x + sway - 5, top);
+    ctx.lineTo(x + sway + 5, top);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function draw() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    if (s.mode === "boxed") return;
+    drawSpring();
+    if (s.mode !== "boxed") drawGuy();
+    drawParts();
+  }
+
+  function drawGuy() {
     const P = pose();
     const ox = s.x - scrollX, oy = s.y - scrollY + P.dy;
 
     ctx.save();
     // Hide whatever part of him is still inside the box
-    if (box.classList.contains("open")) {
-      const g = boxGeom();
-      if (Math.abs(s.x - g.cx) < 18 && s.y + LEG > g.top) {
-        ctx.beginPath();
-        ctx.rect(0, 0, W, g.top - scrollY);
-        ctx.clip();
-      }
-    }
+    const g = boxGeom();
+    if (Math.abs(s.x - g.cx) < 18 && s.y + LEG > g.top) clipToBox();
     ctx.translate(ox, oy);
     ctx.rotate(s.rot);
     ctx.scale(s.dir, 1);
@@ -496,18 +742,18 @@
     ctx.arc(hx, hy, HEAD_R, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Head position on screen, for the eye, bubbles, z's and stars
     const m = ctx.getTransform();
     const hs = m.transformPoint(new DOMPoint(hx, hy));
     const headX = hs.x / dpr, headY = hs.y / dpr;
 
-    // Eye: looks forward, follows a nearby cursor, blinks, closes when asleep
+    // Face
+    const panic = s.mode === "held" && s.heldT < 2.6;
     let ex = 1.6, ey = -0.2;
-    if (s.mode === "held") { ex = 0.4; ey = 1.2; }
+    if (panic) { ex = 1.1; ey = -0.8; }
+    else if (s.mode === "held") { ex = 0.8; ey = 0.6; }
     else if (ptr.sx != null && s.t - s.lastMove < 4) {
       const dx = ptr.sx - headX, dy = ptr.sy - headY, d = Math.hypot(dx, dy);
       if (d < 260 && d > 1) {
-        // screen direction -> body frame
         const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
         ex = ((dx * c - dy * sn) / d) * 1.7 * s.dir;
         ey = ((dx * sn + dy * c) / d) * 1.7;
@@ -515,7 +761,19 @@
     } else if (s.mode === "idle" && s.kind === "look") {
       ex = 1.7 * Math.sin(s.modeT * 2.2);
     }
-    if (s.sleep || s.blinkT < 0 || s.mode === "dizzy") {
+    if (panic) {
+      // Wide eye and an open mouth
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(hx + ex, hy + ey, 1.7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(hx + ex, hy + ey, 0.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(hx + 1.6, hy + 2.4, 0.9, 1.2 + 0.3 * Math.sin(s.t * 30), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held") {
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(hx + ex - 1.3, hy + ey);
@@ -559,6 +817,22 @@
     ctx.restore();
   }
 
+  function drawParts() {
+    if (!parts.length) return;
+    ctx.save();
+    ctx.fillStyle = ink;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 1;
+    for (const q of parts) {
+      const k = q.life / q.max, x = q.x - scrollX, y = q.y - scrollY;
+      ctx.globalAlpha = k;
+      ctx.beginPath();
+      if (q.kind === "sweat") { ctx.arc(x, y, 1.2, 0, Math.PI * 2); ctx.fill(); }
+      else { ctx.arc(x, y, 1 + (1 - k) * 2.5, 0, Math.PI * 2); ctx.stroke(); }
+    }
+    ctx.restore();
+  }
+
   let last = performance.now();
   function frame(now) {
     step(Math.min(0.05, (now - last) / 1000));
@@ -589,7 +863,7 @@
     const dx = cx + scrollX - s.x, dy = cy + scrollY - s.y;
     const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
     const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
-    return Math.abs(lx) < 12 && ly > -23 && ly < 15;
+    return Math.abs(lx) < (s.ck > 0.5 ? 20 : 12) && ly > -23 && ly < 15;
   }
 
   let dragging = null, justDragged = false, hovering = false;
@@ -603,12 +877,17 @@
     s.target = null;
     s.intent = null;
     s.sleep = false;
+    s.ck = 0;
     s.w = 0;
+    s.heldT = 0;
+    s.sweatT = 0;
+    s.limp = false;
+    if (spring.target > 0 && !spring.hold) spring.hold = 0.3;
     ptr.hist = [{ x, y, t: performance.now() }];
     ptr.downT = performance.now();
     ptr.downX = x;
     ptr.downY = y;
-    say("!", 0.5);
+    say(pick(["AAAH!", "hey!!", "whoa!", "put me down!"]), 0.9);
     setCursor("grabbing");
   }
   function drag(x, y) {
@@ -624,6 +903,7 @@
       s.vx = clamp(vx, -2500, 2500);
       s.vy = clamp(vy, -2500, 2500);
       if (Math.hypot(vx, vy) > 1200) say("wheee", 0.8);
+      else if (s.limp) say("finally", 0.9);
     }
     dragging = null;
     justDragged = true;
