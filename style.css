@@ -32,7 +32,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .by { color: var(--muted); margin-left: 8px; }
 .eye { height: 0.68em; width: auto; vertical-align: -0.07em; margin-left: 4px; }
 .title-row { display: flex; align-items: center; gap: 14px; }
-.toybox { position: relative; flex: none; width: 26px; height: 28px; top: -4px; margin-top: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+.toybox { position: relative; flex: none; width: 26px; height: 28px; top: -2px; margin-top: 0; padding: 0; border: 0; background: none; cursor: pointer; }
 .toybox .crate { position: absolute; left: 1px; right: 1px; bottom: 0; height: 20px; border: 1.5px solid var(--ink); border-radius: 2px; background: var(--bg); }
 .toybox .lid { position: absolute; left: 0; right: 0; bottom: 19px; height: 5px; border: 1.5px solid var(--ink); border-radius: 2px; background: var(--bg); transform-origin: 1px 100%; transition: transform .3s cubic-bezier(.3, 1.6, .5, 1); }
 .toybox.open .lid { transform: rotate(-125deg); }
