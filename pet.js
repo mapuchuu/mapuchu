@@ -186,7 +186,7 @@
     mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
-    rot: 0, w: 0, overBox: false,
+    rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0,
     plat: null, target: null, intent: null, after: null, launch: null,
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
@@ -225,6 +225,7 @@
   function fallFree() { setMode("air"); s.plat = null; s.target = null; }
 
   function choose() {
+    if (s.plat && s.plat.floor) { toMortar(); return; }
     if (reduce) { idle("stand", Infinity); return; }
     if (chance(0.12) && tryJumpUp()) return;
     if (s.mode === "walk" || chance(0.35)) {
@@ -322,10 +323,90 @@
   }
 
   box.addEventListener("click", () => {
-    if (busy) return;
+    if (busy || s.mode === "loaded") return;
     if (s.mode === "boxed") letOut();
     else if (s.mode !== "held") putBack();
   });
+
+  // ---- Mortar: if he ends up at the bottom, it fires him back up home ----
+  const mortar = { recoil: 0, tilt: 0.32 };
+  const wrapEl = document.querySelector(".wrap") || document.body;
+  function mortarGeom() {
+    const x = wrapEl.getBoundingClientRect().left + scrollX + 40, y = floor.y;
+    const a = mortar.tilt + (s.mode === "loaded" ? Math.sin(s.t * 60) * 0.04 : 0);
+    const len = 18 - mortar.recoil, bx = x, by = y - 5;
+    return { x, y, a, bx, by, len, mx: bx + Math.sin(a) * len, my: by - Math.cos(a) * len };
+  }
+  function toMortar() {
+    const m = mortarGeom();
+    s.ax = s.x < m.x ? m.x - 16 : m.x + 16;
+    s.intent = "mortar";
+    walkOn(s.ax >= s.x ? 1 : -1, Infinity);
+    s.intent = "mortar";
+  }
+  function climbIn() {
+    s.intent = null;
+    const m = mortarGeom();
+    s.dir = m.mx >= s.x ? 1 : -1;
+    crouchThen(() => jumpTo(m.mx, m.my + 20, 0.42, "mortar"), 0.18);
+  }
+  function fire() {
+    const m = mortarGeom();
+    mortar.recoil = 6;
+    for (let i = 0; i < 3; i++) {
+      parts.push({ kind: "smoke", x: m.mx, y: m.my - 2, vx: rand(-30, 30) + Math.sin(m.a) * 60, vy: -rand(40, 90), life: 0.6, max: 0.6 });
+    }
+    s.x = m.mx;
+    s.y = m.my + 10;
+    s.dir = 1;
+    s.mortarT = 0.4;
+    const home = homePlat();
+    if (!home) { fallFree(); s.vy = -1400; return; }
+    const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
+    const ty = surface(home, tx) - LEG;
+    const T = Math.sqrt((2 * Math.max(0, s.y - ty)) / G) + 0.25; // peak a little above home
+    jumpTo(tx, ty, T, home, "sit");
+    say("wheee!", 1.2);
+  }
+
+  function drawMortar() {
+    const m = mortarGeom();
+    if (m.y - scrollY > H + 30 || m.y - scrollY < -30) return;
+    const ca = Math.cos(m.a), sa = Math.sin(m.a);
+    // Point on the tube: u across (right wall = +4), v along (0 = base, len = muzzle)
+    const at = (u, v) => [m.bx + ca * u + sa * v, m.by + sa * u - ca * v];
+    ctx.save();
+    ctx.translate(-scrollX, -scrollY);
+    ctx.strokeStyle = ink;
+    ctx.fillStyle = ink;
+    ctx.lineCap = ctx.lineJoin = "round";
+    // Base plate and bipod (leg from the front of the tube down to the ground)
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(m.x - 8, m.y);
+    ctx.lineTo(m.x + 5, m.y);
+    const [lx, ly] = at(4, m.len * 0.65);
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(m.x + 17, m.y);
+    ctx.moveTo(m.x + 14, m.y);
+    ctx.lineTo(m.x + 20, m.y);
+    ctx.stroke();
+    // Solid tube
+    ctx.beginPath();
+    for (const [u, v] of [[-4, 0], [4, 0], [4, m.len], [-4, m.len]]) ctx.lineTo(...at(u, v));
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // Muzzle opening
+    const [mx, my] = at(0, m.len);
+    ctx.beginPath();
+    ctx.ellipse(mx, my, 3.6, 1.3, m.a, 0, Math.PI * 2);
+    ctx.fillStyle = getComputedStyle(root).getPropertyValue("--bg").trim() || "#fff";
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // ---- Simulation ----
   function step(dt) {
@@ -336,6 +417,8 @@
     stepSpring(dt);
     stepParts(dt);
     maybeCloseLid();
+    mortar.recoil = Math.max(0, mortar.recoil - dt * 18);
+    if (s.mortarT > 0) s.mortarT -= dt;
 
     switch (s.mode) {
       case "boxed": return;
@@ -343,6 +426,9 @@
       case "held": return held(dt);
       case "air": return air(dt);
       case "sit": return sit(dt);
+      case "loaded":
+        if ((s.timer -= dt) <= 0) fire();
+        return;
     }
     // Everything else stands on a line of text
     ground(dt);
@@ -412,6 +498,7 @@
 
   function afterLanding() {
     s.impact = 0;
+    if (s.plat.floor) { toMortar(); return; }
     if (s.intent === "sit" && !s.plat.floor) {
       walkOn(1, Infinity); // walk to the right-hand end of the line
       s.intent = "sit";
@@ -423,14 +510,16 @@
 
   function walk(dt) {
     const p = s.plat;
-    s.x += s.dir * WALK * dt;
-    s.p += (Math.PI * WALK * dt) / 12;
+    const speed = s.intent === "mortar" ? WALK * 1.8 : WALK; // jogs to the mortar
+    s.x += s.dir * speed * dt;
+    s.p += (Math.PI * speed * dt) / 12;
     s.timer -= dt;
+    if (s.intent === "mortar" && (s.dir > 0 ? s.x >= s.ax : s.x <= s.ax)) { s.x = s.ax; climbIn(); return; }
     const lo = p.l + 3, hi = p.r - 3;
     if (s.dir > 0 ? s.x >= hi : s.x <= lo) { s.x = clamp(s.x, lo, hi); atEdge(); return; }
     // Text right above his head: drop through to the next line with room
     if (!roomy(p, s.x)) { fallFree(); s.vx = s.dir * WALK; return; }
-    if (s.intent !== "sit" && notice()) return;
+    if (!s.intent && notice()) return;
     if (s.timer <= 0) choose();
   }
 
@@ -499,6 +588,10 @@
       if (s.vy > 0 && s.y >= boxGeom().top + 20) enterBox();
       return;
     }
+    if (s.target === "mortar") {
+      if (s.vy > 0 && s.y >= mortarGeom().my + 16) { setMode("loaded"); s.timer = 0.9; s.target = null; }
+      return;
+    }
     if (s.vy <= 0) return;
     const feet = s.y + LEG;
     const cands = s.target ? [s.target, floor] : [...plats, floor];
@@ -515,11 +608,6 @@
     s.impact = Math.max(s.impact, s.vy);
     stand(p);
     if (s.vy > 1100) { s.vy *= -0.3; s.vx *= 0.5; s.plat = null; return; } // bounce
-    if (s.vy > 500 && !reduce) {
-      for (const side of [-1, -1, 1, 1]) {
-        parts.push({ kind: "dust", x: s.x + side * 3, y: s.y + LEG - 1, vx: side * rand(25, 60), vy: -rand(0, 15), life: 0.4, max: 0.4 });
-      }
-    }
     s.vx = s.vy = s.rot = s.w = 0;
     s.target = null;
     setMode("land");
@@ -686,7 +774,8 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     drawSpring();
-    if (s.mode !== "boxed") drawGuy();
+    if (s.mode !== "boxed") drawMortar();
+    if (s.mode !== "boxed" && s.mode !== "loaded") drawGuy();
     drawParts();
   }
 
@@ -698,6 +787,14 @@
     // Hide whatever part of him is still inside the box
     const g = boxGeom();
     if (Math.abs(s.x - g.cx) < 18 && s.y + LEG > g.top) clipToBox();
+    if (s.target === "mortar" || s.mortarT > 0) {
+      const mg = mortarGeom();
+      if (Math.abs(s.x - mg.mx) < 14) {
+        ctx.beginPath();
+        ctx.rect(0, 0, W, mg.my - scrollY);
+        ctx.clip();
+      }
+    }
     ctx.translate(ox, oy);
     ctx.rotate(s.rot);
     ctx.scale(s.dir, 1);
@@ -855,7 +952,7 @@
   }
 
   function hit(cx, cy) {
-    if (s.mode === "boxed") return false;
+    if (s.mode === "boxed" || s.mode === "loaded") return false;
     const dx = cx + scrollX - s.x, dy = cy + scrollY - s.y;
     const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
     const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
