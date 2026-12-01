@@ -507,11 +507,18 @@
     const opts = plats.filter((p) => p.y < feet - 18 && p.y > feet - 150 && p.r > s.x - 160 && p.l < s.x + 160 && p.r - p.l > 24);
     if (!opts.length) return false;
     const p = pick(opts);
-    const tx = clamp(s.x + rand(-60, 60), p.l + 8, p.r - 8);
-    if (!roomy(p, tx)) return false;
-    s.dir = tx >= s.x ? 1 : -1;
-    crouchThen(() => jumpTo(tx, surface(p, tx) - LEG, 0.55, p), 0.22);
-    return true;
+    // Always off to one side, so the jump is an arc rather than straight up
+    // (preferably the way he's facing)
+    const d = rand(35, 90);
+    for (const dir of chance(0.7) ? [s.dir, -s.dir] : [-s.dir, s.dir]) {
+      const tx = s.x + dir * d;
+      if (tx < p.l + 8 || tx > p.r - 8 || !roomy(p, tx)) continue;
+      s.dir = dir;
+      const rise = feet - surface(p, tx);
+      crouchThen(() => jumpTo(tx, surface(p, tx) - LEG, 0.5 + rise / 900 + d / 1200, p), 0.22);
+      return true;
+    }
+    return false;
   }
 
   function atEdge() {
