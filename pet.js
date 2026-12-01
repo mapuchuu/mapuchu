@@ -148,6 +148,7 @@
     const old = s.plat;
     if (!old) return;
     let p = floor;
+    if (old.floor && floor.y > old.y + 1) { fallFree(); s.vx = 0; s.vy = 0; return; } // page grew: free fall
     if (!old.floor) {
       const same = plats.filter((q) => q.el === old.el);
       if (!same.length) { fallFree(); return; }
@@ -186,7 +187,7 @@
     mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
-    rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0,
+    rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0,
     plat: null, target: null, intent: null, after: null, launch: null,
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
@@ -328,14 +329,25 @@
     else if (s.mode !== "held") putBack();
   });
 
-  // ---- Mortar: if he ends up at the bottom, it fires him back up home ----
-  const mortar = { recoil: 0, tilt: 0.32 };
-  const wrapEl = document.querySelector(".wrap") || document.body;
-  function mortarGeom() {
-    const x = wrapEl.getBoundingClientRect().left + scrollX + 40, y = floor.y;
-    const a = mortar.tilt + (s.mode === "loaded" ? Math.sin(s.t * 60) * 0.04 : 0);
+  // ---- Mortar: bottom right of the page. If he ends up down there it aims
+  // at the Longyan line and fires him back up. It free-falls with the floor.
+  const REST_TILT = -0.7; // leaning up and left, toward the page
+  const mortar = { recoil: 0, tilt: REST_TILT, y: null, vy: 0 };
+  function mortarGeom(a = mortar.tilt) {
+    const x = root.clientWidth + scrollX - 44, y = mortar.y ?? floor.y;
+    if (s.mode === "loaded" && s.modeT < 0.3) a += Math.sin(s.t * 60) * 0.04; // rattle as he drops in
     const len = 18 - mortar.recoil, bx = x, by = y - 5;
     return { x, y, a, bx, by, len, mx: bx + Math.sin(a) * len, my: by - Math.cos(a) * len };
+  }
+  function stepMortar(dt) {
+    mortar.recoil = Math.max(0, mortar.recoil - dt * 18);
+    if (s.mode !== "loaded" && s.mortarT <= 0) mortar.tilt += (REST_TILT - mortar.tilt) * Math.min(1, dt * 0.8);
+    if (mortar.y == null || mortar.y > floor.y) { mortar.y = floor.y; mortar.vy = 0; return; }
+    if (mortar.y < floor.y) {
+      mortar.vy += G * dt;
+      mortar.y = Math.min(floor.y, mortar.y + mortar.vy * dt);
+      if (mortar.y >= floor.y) mortar.vy = 0;
+    }
   }
   function toMortar() {
     const m = mortarGeom();
@@ -350,7 +362,37 @@
     s.dir = m.mx >= s.x ? 1 : -1;
     crouchThen(() => jumpTo(m.mx, m.my + 20, 0.42, "mortar"), 0.18);
   }
-  function fire() {
+
+  // Where to land and the launch it takes, from the muzzle at tilt a
+  function solve(a) {
+    const home = homePlat();
+    if (!home) return null;
+    const m = mortarGeom(a);
+    const x0 = m.mx, y0 = m.my + 10;
+    const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
+    const ty = surface(home, tx) - LEG;
+    const T = Math.sqrt((2 * Math.max(0, y0 - ty)) / G) + 0.25; // peak a little above home
+    const vx = (tx - x0) / T, vy = (ty - y0) / T - 0.5 * G * T;
+    return { home, x0, y0, tx, ty, T, angle: clamp(Math.atan2(vx, -vy), -1.2, 1.2) };
+  }
+
+  // Inside the mortar: settle, swing the barrel round to the right angle, fire
+  function loaded(dt) {
+    if (s.modeT < 0.35) return;
+    let sol = solve(mortar.tilt);
+    if (!sol) { fire(null); return; }
+    sol = solve(sol.angle); // the muzzle moves as it turns; refine once
+    // Ratchet round in small clicks
+    const d = sol.angle - mortar.tilt;
+    if (Math.abs(d) > 0.004) {
+      s.aimedT = 0;
+      if ((s.clickT += dt) >= 0.07) { s.clickT = 0; mortar.tilt += Math.sign(d) * Math.min(Math.abs(d), 0.06); }
+      return;
+    }
+    if ((s.aimedT += dt) > 0.3) fire(solve(mortar.tilt));
+  }
+
+  function fire(sol) {
     const m = mortarGeom();
     mortar.recoil = 6;
     for (let i = 0; i < 3; i++) {
@@ -358,14 +400,9 @@
     }
     s.x = m.mx;
     s.y = m.my + 10;
-    s.dir = 1;
     s.mortarT = 0.4;
-    const home = homePlat();
-    if (!home) { fallFree(); s.vy = -1400; return; }
-    const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
-    const ty = surface(home, tx) - LEG;
-    const T = Math.sqrt((2 * Math.max(0, s.y - ty)) / G) + 0.25; // peak a little above home
-    jumpTo(tx, ty, T, home, "sit");
+    if (!sol) { fallFree(); s.vy = -1400; return; }
+    jumpTo(sol.tx, sol.ty, sol.T, sol.home, "sit");
     say("wheee!", 1.2);
   }
 
@@ -381,15 +418,16 @@
     ctx.fillStyle = ink;
     ctx.lineCap = ctx.lineJoin = "round";
     // Base plate and bipod (leg from the front of the tube down to the ground)
+    const side = m.a < 0 ? -1 : 1;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(m.x - 8, m.y);
-    ctx.lineTo(m.x + 5, m.y);
-    const [lx, ly] = at(4, m.len * 0.65);
+    ctx.moveTo(m.x - 8 * side, m.y);
+    ctx.lineTo(m.x + 5 * side, m.y);
+    const [lx, ly] = at(4 * side, m.len * 0.65);
     ctx.moveTo(lx, ly);
-    ctx.lineTo(m.x + 17, m.y);
-    ctx.moveTo(m.x + 14, m.y);
-    ctx.lineTo(m.x + 20, m.y);
+    ctx.lineTo(m.x + 17 * side, m.y);
+    ctx.moveTo(m.x + 14 * side, m.y);
+    ctx.lineTo(m.x + 20 * side, m.y);
     ctx.stroke();
     // Solid tube
     ctx.beginPath();
@@ -417,7 +455,7 @@
     stepSpring(dt);
     stepParts(dt);
     maybeCloseLid();
-    mortar.recoil = Math.max(0, mortar.recoil - dt * 18);
+    stepMortar(dt);
     if (s.mortarT > 0) s.mortarT -= dt;
 
     switch (s.mode) {
@@ -426,9 +464,7 @@
       case "held": return held(dt);
       case "air": return air(dt);
       case "sit": return sit(dt);
-      case "loaded":
-        if ((s.timer -= dt) <= 0) fire();
-        return;
+      case "loaded": return loaded(dt);
     }
     // Everything else stands on a line of text
     ground(dt);
@@ -589,11 +625,12 @@
       return;
     }
     if (s.target === "mortar") {
-      if (s.vy > 0 && s.y >= mortarGeom().my + 16) { setMode("loaded"); s.timer = 0.9; s.target = null; }
+      if (s.vy > 0 && s.y >= mortarGeom().my + 16) { setMode("loaded"); s.aimedT = 0; s.target = null; }
       return;
     }
     if (s.vy <= 0) return;
     const feet = s.y + LEG;
+    if (feet > floor.y + 2) { s.y = floor.y - LEG; land(floor); return; }
     const cands = s.target ? [s.target, floor] : [...plats, floor];
     for (const p of cands) {
       if (!p.floor && (s.x < p.l || s.x > p.r)) continue;
@@ -774,7 +811,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     drawSpring();
-    if (s.mode !== "boxed") drawMortar();
+    drawMortar();
     if (s.mode !== "boxed" && s.mode !== "loaded") drawGuy();
     drawParts();
   }
