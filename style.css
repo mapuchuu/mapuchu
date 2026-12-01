@@ -39,3 +39,18 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .toybox:hover .knob { background: #f03d32; }
 .toybox:active .knob { transform: translateY(1.5px); box-shadow: 0 0 0 #96190f; }
 .toybox:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
+.toybox.hint { animation: hint 1.2s ease-in-out 2; transform-origin: 50% 100%; }
+.toybox.thump { animation: thump .35s ease-out; transform-origin: 50% 100%; }
+@keyframes hint {
+  0%, 55%, 100% { transform: none; }
+  10% { transform: rotate(-10deg); }
+  20% { transform: rotate(8deg); }
+  30% { transform: rotate(-6deg); }
+  40% { transform: rotate(3deg); }
+  48% { transform: rotate(-1deg); }
+}
+@keyframes thump {
+  0%, 100% { transform: none; }
+  35% { transform: scale(1.1, .86); }
+  70% { transform: scale(.96, 1.05); }
+}

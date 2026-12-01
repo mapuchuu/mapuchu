@@ -2,7 +2,8 @@
 // Press the red button and he springs out like a jack-in-the-box, lands on
 // the "now" line and sits on its edge. He walks on the actual tops of the
 // letters, drops through lines that have text right above them, watches the
-// cursor, dozes off, and panics when you pick him up by the head.
+// cursor, dozes off, and panics when you pick him up by the head. If the
+// cursor hovers just above him he may jump up, grab it, swing and flip off.
 // Press the button again, or dangle him over the box, to put him back.
 (() => {
   const box = document.querySelector(".toybox");
@@ -15,21 +16,37 @@
   const root = document.documentElement;
   const ink = getComputedStyle(root).getPropertyValue("--ink").trim() || "#000";
 
+  // The canvas sits in the page rather than being fixed to the screen, so a
+  // scroll moves it together with the text (on the compositor) and he can't
+  // trail behind. It covers the screen plus a margin above and below and is
+  // re-placed each frame. The layer around it is cut to the page's height so
+  // the canvas never makes the page longer.
+  const layer = document.createElement("div");
+  layer.setAttribute("aria-hidden", "true");
+  layer.style.cssText = "position:absolute;left:0;top:0;width:100%;height:0;overflow:hidden;pointer-events:none;z-index:9999";
   const cv = document.createElement("canvas");
-  cv.setAttribute("aria-hidden", "true");
-  cv.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999";
-  document.body.appendChild(cv);
+  cv.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
+  layer.appendChild(cv);
+  document.body.appendChild(layer);
   const ctx = cv.getContext("2d");
 
-  let W, H, dpr;
+  // W x CH: canvas size in CSS px. VX, VY: its top-left in page coordinates.
+  let W, H, CH, dpr, VX = 0, VY = 0, docH = 0;
   function resize() {
     dpr = devicePixelRatio || 1;
-    W = innerWidth;
+    W = root.clientWidth;
     H = innerHeight;
+    CH = Math.ceil(H * 1.8);
     cv.width = W * dpr;
-    cv.height = H * dpr;
+    cv.height = CH * dpr;
+    cv.style.width = W + "px";
+    cv.style.height = CH + "px";
   }
   resize();
+  function place() {
+    const y = clamp(Math.round(scrollY - H * 0.4), 0, Math.max(0, docH - CH));
+    if (y !== VY) { VY = y; cv.style.transform = `translateY(${y}px)`; }
+  }
 
   // Body (px). Hip is the origin; y grows downward.
   const THIGH = 7, SHIN = 7, LEG = 14, UPPER = 5, FORE = 5;
@@ -115,7 +132,10 @@
     }
     plats = out;
     wake();
-    floor = { floor: true, l: 6, r: root.clientWidth - 6, y: Math.max(root.scrollHeight, innerHeight) - 2 };
+    layer.style.height = "0px";
+    docH = Math.max(root.scrollHeight, innerHeight);
+    layer.style.height = docH + "px";
+    floor = { floor: true, l: 6, r: root.clientWidth - 6, y: docH - 2 };
     rebind();
   }
 
@@ -185,7 +205,7 @@
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
     rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
@@ -193,7 +213,8 @@
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
     heldT: 0, sweatT: 0, limp: false,
-    lastMove: 0, lastNotice: -99,
+    lastMove: 0, lastNotice: -99, lastGrab: -99,
+    spin: 0, spinDir: 1, hangT: 0, goingHome: false, pvx: 0, pvy: 0, px: 0, py: 0,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
@@ -262,6 +283,7 @@
 
   // Glance at the cursor when it comes close; sometimes wave
   function notice() {
+    if (tryGrabCursor()) return true;
     if (ptr.sx == null || s.t - s.lastNotice < 8 || s.t - s.lastMove > 1) return false;
     if (!cursorNear(110)) return false;
     s.lastNotice = s.t;
@@ -274,6 +296,95 @@
     const dx = ptr.sx + scrollX - s.x, dy = ptr.sy + scrollY - (s.y - HEAD_Y);
     return dx * dx + dy * dy < r * r;
   }
+
+  // ---- Swinging from the cursor ----
+  // He hangs by one hand, so the body slants under it. HAND is that hand in
+  // his own coordinates (hip at the origin, facing right).
+  const HANG_ARM = [-(Math.PI - 1.1), -0.6];
+  const HAND = (() => {
+    const [u, f] = HANG_ARM;
+    const ex = UPPER * Math.sin(u), ey = -SHOULDER + UPPER * Math.cos(u);
+    return [ex + FORE * Math.sin(u + f), ey + FORE * Math.cos(u + f)];
+  })();
+  const HANG_L = Math.hypot(...HAND);
+  const hangRest = () => Math.atan((s.dir * HAND[0]) / HAND[1]); // tilt that puts the hip under the hand
+  // The hand's offset from the hip in page space at tilt rot
+  function handOffset(rot = s.rot) {
+    const vx = s.dir * HAND[0], vy = HAND[1], c = Math.cos(rot), sn = Math.sin(rot);
+    return [vx * c - vy * sn, vx * sn + vy * c];
+  }
+
+  // Cursor hovering just above his head: sometimes jump up and grab it
+  function tryGrabCursor() {
+    if (reduce || !ptr.mouse || ptr.sx == null || !s.plat || s.plat.floor) return false;
+    if (s.t - s.lastGrab < 4 || s.t - s.lastMove > 2) return false;
+    const cx = ptr.sx + scrollX, cy = ptr.sy + scrollY;
+    const dx = cx - s.x, up = s.y - SHOULDER - cy;
+    if (Math.abs(dx) > 45 || up < 12 || up > 85) return false;
+    s.lastGrab = s.t;
+    if (!chance(0.4)) return false;
+    s.lastGrab = s.t + 6; // longer rest after a real try
+    if (s.mode === "sit") stand(s.plat);
+    s.dir = dx >= 0 ? 1 : -1;
+    s.sleep = false;
+    say("!", 0.4);
+    crouchThen(() => {
+      const [hx, hy] = handOffset(0);
+      jumpTo(cx - hx, cy - hy, 0.3, "cursor");
+    }, 0.2);
+    return true;
+  }
+
+  function startHang() {
+    const v = s.vx;
+    setMode("hang");
+    s.target = null;
+    s.plat = null;
+    s.rot = hangRest();
+    s.w = clamp(-v / HANG_L, -5, 5) || s.dir * 2.5;
+    s.vx = s.vy = 0;
+    s.hangT = rand(1.8, 3.4);
+    s.px = ptr.sx + scrollX;
+    s.py = ptr.sy + scrollY;
+    s.pvx = s.pvy = 0;
+    say(pick(["gotcha!", "hehe", "mine!"]), 0.8);
+  }
+
+  function hang(dt) {
+    s.hangT -= dt;
+    const px = ptr.sx + scrollX, py = ptr.sy + scrollY;
+    // The cursor's motion swings him: when it speeds up, he lags behind
+    const pvx = (px - s.px) / dt, pvy = (py - s.py) / dt;
+    const ax = clamp((pvx - s.pvx) / dt, -30000, 30000);
+    s.px = px; s.py = py; s.pvx = pvx; s.pvy = pvy;
+    const phi = s.rot - hangRest();
+    let acc = -70 * Math.sin(phi) + (ax / HANG_L) * 0.35 * Math.cos(phi) - s.w * 0.7;
+    if (Math.abs(phi) < 0.8) acc += Math.sign(s.w) * 4; // pumps his legs to keep swinging
+    s.w += acc * dt;
+    s.rot += s.w * dt;
+    const [hx, hy] = handOffset();
+    s.x = px - hx;
+    s.y = py - hy;
+    if (Math.hypot(pvx, pvy) > 2600) { letGo(pick(["whoa!", "AAA!"])); return; }
+    // Let go at the bottom of a swing, when he's moving fastest
+    if (s.hangT <= 0 && ((Math.abs(phi) < 0.2 && Math.abs(s.w) > 1.5) || s.hangT < -1.5)) letGo("wheee!");
+  }
+
+  function letGo(text) {
+    const [hx, hy] = handOffset();
+    // Hip velocity: the cursor's plus the swing's
+    const vx = s.pvx + s.w * hy, vy = s.pvy - s.w * hx;
+    fallFree();
+    s.vx = clamp(vx, -900, 900);
+    s.vx += (Math.sign(s.vx) || s.dir) * rand(50, 110);
+    s.vy = clamp(vy, -900, 900) - rand(380, 480);
+    s.spin = Math.PI * 2;
+    s.spinDir = Math.sign(s.vx) || s.dir;
+    s.dir = s.spinDir;
+    say(text, 0.9);
+  }
+  addEventListener("blur", () => { if (s.mode === "hang") letGo("whoa!"); });
+  document.addEventListener("mouseleave", () => { ptr.mouse = false; if (s.mode === "hang") letGo("whoa!"); });
 
   // ---- Box ----
   function letOut() {
@@ -296,6 +407,7 @@
     s.timer = 0.34; // let the lid swing open first
   }
 
+  // Going home: jump onto the rim of the open box, wave, hop and drop in
   function putBack() {
     if (reduce) { enterBox(); return; }
     busy = true;
@@ -303,12 +415,14 @@
     const g = boxGeom();
     s.sleep = false;
     s.intent = null;
+    s.spin = 0;
+    s.goingHome = true;
     s.dir = g.cx >= s.x ? 1 : -1;
     const go = () => {
       const d = Math.hypot(g.cx - s.x, g.top - s.y);
-      jumpTo(g.cx, g.top + 26, clamp(d / 450, 0.5, 0.9), "box");
+      jumpTo(g.cx, g.top - LEG, clamp(d / 420, 0.45, 0.85), "rim");
     };
-    if (s.mode === "air") go();
+    if (s.mode === "air" || s.mode === "hang") go();
     else {
       if (s.mode === "sit") stand(s.plat);
       say("!", 0.4);
@@ -316,15 +430,41 @@
     }
   }
 
+  function perch(dt) {
+    const g = boxGeom();
+    s.x = g.cx;
+    s.y = g.top - LEG;
+    if ((s.timer -= dt) > 0) return;
+    setMode("air"); // little hop, then straight down
+    s.vx = 0;
+    s.vy = -230;
+    s.target = "box";
+  }
+
   function enterBox() {
+    s.goingHome = false;
     setMode("boxed");
     s.plat = null;
     s.target = null;
+    s.spin = 0;
     busy = false;
-    setTimeout(closeLid, 60);
+    setTimeout(() => {
+      closeLid();
+      if (reduce) return;
+      box.classList.remove("thump");
+      void box.offsetWidth; // restart the animation
+      box.classList.add("thump");
+    }, 90);
+  }
+
+  // A little wiggle after the page loads, to show the box does something
+  if (!reduce) {
+    setTimeout(() => { if (s.mode === "boxed" && !busy) box.classList.add("hint"); }, 900);
+    box.addEventListener("animationend", () => box.classList.remove("hint", "thump"));
   }
 
   box.addEventListener("click", () => {
+    box.classList.remove("hint");
     wake();
     if (busy || s.mode === "loaded") return;
     if (s.mode === "boxed") letOut();
@@ -429,12 +569,12 @@
 
   function drawMortar() {
     const m = mortarGeom();
-    if (m.y - scrollY > H + 30 || m.y - scrollY < -30) return;
+    if (m.y - VY > CH + 30 || m.y - VY < -30) return;
     const ca = Math.cos(m.a), sa = Math.sin(m.a);
     // Point on the tube: u across (right wall = +4), v along (0 = base, len = muzzle)
     const at = (u, v) => [m.bx + ca * u + sa * v, m.by + sa * u - ca * v];
     ctx.save();
-    ctx.translate(-scrollX, -scrollY);
+    ctx.translate(-VX, -VY);
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
     ctx.lineCap = ctx.lineJoin = "round";
@@ -484,6 +624,8 @@
       case "boxed": return;
       case "spring": return riding(dt);
       case "held": return held(dt);
+      case "hang": return hang(dt);
+      case "perch": return perch(dt);
       case "air": return air(dt);
       case "sit": return sit(dt);
       case "loaded": return loaded(dt);
@@ -529,7 +671,7 @@
 
   // Close the lid once he's out and the spring has settled back down
   function maybeCloseLid() {
-    if (!busy || s.mode === "spring" || s.mode === "boxed" || s.target === "box") return;
+    if (!busy || s.goingHome || s.mode === "spring" || s.mode === "boxed" || s.target === "box") return;
     if (spring.target !== 0 || spring.L > 0.5 || Math.abs(spring.v) > 20) return;
     const g = boxGeom();
     if (Math.abs(s.x - g.cx) < 20 && s.y + LEG > g.top - 4) return;
@@ -589,7 +731,7 @@
       if (quiet < 0.2 && cursorNear(150)) { s.sleep = false; s.modeT = 0; say("!", 0.6); }
       return;
     }
-    if (s.timer > 0 || reduce) return;
+    if (tryGrabCursor() || s.timer > 0 || reduce) return;
     if (chance(s.plat.el === nowEl ? 0.2 : 0.45)) {
       s.dir *= -1;
       s.x += s.dir * 4;
@@ -634,17 +776,45 @@
     s.vy += G * dt;
     s.x += s.vx * dt;
     s.y += s.vy * dt;
-    s.w += (-s.rot * 80 - s.w * 6) * dt;
-    s.rot += s.w * dt;
-    if (s.target !== "box") {
+    if (s.spin > 0) {
+      // Flip after letting go of the cursor
+      const d = Math.min(s.spin, 14 * dt);
+      s.rot += d * s.spinDir;
+      if ((s.spin -= d) <= 0) { s.rot = Math.atan2(Math.sin(s.rot), Math.cos(s.rot)); s.w = 0; }
+    } else {
+      s.w += (-s.rot * 80 - s.w * 6) * dt;
+      s.rot += s.w * dt;
+    }
+    if (s.target !== "box" && s.target !== "rim") {
       if (s.x < floor.l + 2) { s.x = floor.l + 2; s.vx = Math.abs(s.vx) * 0.5; }
       if (s.x > floor.r - 2) { s.x = floor.r - 2; s.vx = -Math.abs(s.vx) * 0.5; }
     }
     if (s.y < 22 && s.vy < 0) { s.y = 22; s.vy = -s.vy * 0.4; }
 
     if (s.target === "box") {
-      if (s.vy > 0 && s.y >= boxGeom().top + 20) enterBox();
+      s.x += (boxGeom().cx - s.x) * Math.min(1, dt * 20);
+      if (s.vy > 0 && s.y >= boxGeom().top + 21) enterBox();
       return;
+    }
+    if (s.target === "rim") {
+      const g = boxGeom();
+      if (s.vy > 0 && s.y >= g.top - LEG) {
+        setMode("perch");
+        s.x = g.cx;
+        s.y = g.top - LEG;
+        s.vx = s.vy = s.w = s.rot = 0;
+        s.target = null;
+        s.timer = 0.55;
+        s.dir = 1;
+        say(pick(["bye!", "night!", "later!"]), 0.7);
+      }
+      return;
+    }
+    if (s.target === "cursor") {
+      const [hx, hy] = handOffset();
+      const cx = ptr.sx + scrollX, cy = ptr.sy + scrollY;
+      if (Math.hypot(s.x + hx - cx, s.y + hy - cy) < 16) { startHang(); return; }
+      if (s.vy > 0 && s.y + hy > cy + 14) { s.target = null; say(pick(["aw", "so close"]), 0.8); }
     }
     if (s.target === "mortar") {
       if (s.vy > 0 && s.y >= mortarGeom().my + 16) { setMode("loaded"); s.aimedT = 0; s.target = null; }
@@ -653,18 +823,19 @@
     if (s.vy <= 0) return;
     const feet = s.y + LEG;
     if (feet > floor.y + 2) { s.y = floor.y - LEG; land(floor); return; }
-    const cands = s.target ? [s.target, floor] : [...plats, floor];
+    const cands = s.target && s.target !== "cursor" ? [s.target, floor] : [...plats, floor];
     for (const p of cands) {
       if (!p.floor && (s.x < p.l || s.x > p.r)) continue;
       if (!roomy(p, s.x)) continue; // no room to stand: fall through
       const top = surface(p, s.x);
       if (prevFeet <= top + 0.5 && feet >= top) { land(p); return; }
     }
-    if (s.target && s.y > s.target.y + 80) s.target = null; // missed: land anywhere
+    if (s.target && s.target.y != null && s.y > s.target.y + 80) s.target = null; // missed: land anywhere
   }
 
   function land(p) {
     s.impact = Math.max(s.impact, s.vy);
+    s.spin = 0;
     stand(p);
     if (s.vy > 1100) { s.vy *= -0.3; s.vx *= 0.5; s.plat = null; return; } // bounce
     s.vx = s.vy = s.rot = s.w = 0;
@@ -685,6 +856,7 @@
   }
 
   // ---- Poses ----
+  const wave = (t) => [1.85 + 0.12 * Math.sin(t * 13), 0.75 + 0.5 * Math.sin(t * 13)];
   // legs: [thigh angle, knee bend]; arms: [upper angle, elbow bend].
   // Angles are from straight down; positive points the way he faces.
   function pose() {
@@ -710,7 +882,7 @@
           P.lean = 0.02 - 0.14 * e;
           P.head = [-0.6 * e, -0.4 * e];
         } else if (s.kind === "wave") {
-          P.arms = [[2.5 + 0.3 * Math.sin(t * 13), 0.5 + 0.45 * Math.sin(t * 13)], [-0.12, 0.15]];
+          P.arms = [wave(t), [-0.12, 0.15]];
         } else if (s.kind === "scratch") {
           P.arms = [[2.0, 2.2 + 0.25 * Math.sin(t * 22)], [-0.12, 0.15]];
           P.head = [0.4, 0.3];
@@ -737,7 +909,17 @@
       case "air":
         P.ground = false;
         P.head = [0, 0];
-        if (s.vy < 0) {
+        if (s.target === "box") {
+          // Hands up, feet together, straight down into the box
+          P.legs = [[0.04, 0], [-0.04, 0]];
+          P.arms = [[2.2, 0.2], [-2.2, -0.2]];
+        } else if (s.target === "cursor") {
+          P.legs = [[0.5, 1.0], [0.1, 0.7]];
+          P.arms = [HANG_ARM, [-0.6, 0.4]];
+        } else if (s.spin > 0) {
+          P.legs = [[1.2, 2.0], [1.0, 1.9]]; // tucked
+          P.arms = [[1.0, 1.2], [0.8, 1.2]];
+        } else if (s.vy < 0) {
           P.legs = [[0.7, 1.3], [0.2, 0.9]];
           P.arms = [[2.3, 0.3], [-2.3, 0.3]];
         } else {
@@ -761,6 +943,21 @@
           P.legs = [[0.05 + 0.08 * Math.sin(t * 2), 0.1], [-0.05, 0.12]];
           P.arms = [[0.15, 0.1], [-0.15, 0.1]];
         }
+        break;
+      }
+      case "hang": {
+        P.ground = false;
+        P.lean = 0;
+        const sw = clamp(-s.w * 0.07, -0.6, 0.6) * s.dir;
+        P.legs = [[0.1 + sw + 0.35 * Math.max(0, Math.sin(s.t * 6)), 0.35], [-0.1 + sw, 0.45]];
+        P.arms = [HANG_ARM, [0.9 + 0.5 * Math.sin(s.t * 9), 0.6]];
+        P.head = [0.8, 0.6];
+        break;
+      }
+      case "perch": {
+        // Standing on the rim, waving goodbye
+        P.arms = [wave(t), [-0.12, 0.15]];
+        P.head = [0, 0];
         break;
       }
       case "sit": {
@@ -801,14 +998,14 @@
     if (!lidOpen()) return;
     const g = boxGeom();
     ctx.beginPath();
-    ctx.rect(0, 0, W, g.top - scrollY);
+    ctx.rect(0, 0, W, g.top - VY);
     ctx.clip();
   }
 
   function drawSpring() {
     if (spring.L < 0.5 && s.mode !== "spring") return;
     const g = boxGeom();
-    const x = g.cx - scrollX, base = g.top + 36 - scrollY, top = base - spring.L;
+    const x = g.cx - VX, base = g.top + 36 - VY, top = base - spring.L;
     const sway = s.mode === "spring" ? 0 : Math.sin(s.t * 24) * Math.min(4, Math.abs(spring.v) * 0.02 + (spring.hold > 0 ? 1.5 : 0));
     ctx.save();
     clipToBox();
@@ -830,8 +1027,9 @@
   }
 
   function draw() {
+    place();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
+    ctx.clearRect(0, 0, W, CH);
     drawSpring();
     drawMortar();
     if (s.mode !== "boxed" && s.mode !== "loaded") drawGuy();
@@ -840,7 +1038,7 @@
 
   function drawGuy() {
     const P = pose();
-    const ox = s.x - scrollX, oy = s.y - scrollY + P.dy;
+    const ox = s.x - VX, oy = s.y - VY + P.dy;
 
     ctx.save();
     // Hide whatever part of him is still inside the box
@@ -850,7 +1048,7 @@
       const mg = mortarGeom();
       if (Math.abs(s.x - mg.mx) < 14) {
         ctx.beginPath();
-        ctx.rect(0, 0, W, mg.my - scrollY);
+        ctx.rect(0, 0, W, mg.my - VY);
         ctx.clip();
       }
     }
@@ -896,7 +1094,7 @@
     if (panic) { ex = 1.1; ey = -0.8; }
     else if (s.mode === "held") { ex = 0.8; ey = 0.6; }
     else if (ptr.sx != null && s.t - s.lastMove < 4) {
-      const dx = ptr.sx - headX, dy = ptr.sy - headY, d = Math.hypot(dx, dy);
+      const dx = ptr.sx + scrollX - (headX + VX), dy = ptr.sy + scrollY - (headY + VY), d = Math.hypot(dx, dy);
       if (d < 260 && d > 1) {
         const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
         ex = ((dx * c - dy * sn) / d) * 1.7 * s.dir;
@@ -976,7 +1174,7 @@
     ctx.strokeStyle = ink;
     ctx.lineWidth = 1;
     for (const q of parts) {
-      const k = q.life / q.max, x = q.x - scrollX, y = q.y - scrollY;
+      const k = q.life / q.max, x = q.x - VX, y = q.y - VY;
       ctx.globalAlpha = k;
       ctx.beginPath();
       if (q.kind === "sweat") { ctx.arc(x, y, 1.2, 0, Math.PI * 2); ctx.fill(); }
@@ -1066,6 +1264,8 @@
     s.heldT = 0;
     s.sweatT = 0;
     s.limp = false;
+    s.spin = 0;
+    s.goingHome = false;
     if (spring.target > 0 && !spring.hold) spring.hold = 0.3;
     ptr.hist = [{ x, y, t: performance.now() }];
     ptr.downT = performance.now();
@@ -1112,6 +1312,7 @@
 
   addEventListener("pointermove", (e) => {
     if (e.pointerType === "touch") return;
+    ptr.mouse = true;
     if (dragging === e.pointerId) { drag(e.clientX, e.clientY); return; }
     track(e.clientX, e.clientY);
     const h = hit(e.clientX, e.clientY);
@@ -1131,6 +1332,7 @@
   addEventListener("touchstart", (e) => {
     const t = e.touches[0];
     if (e.touches.length !== 1) return;
+    ptr.mouse = false;
     if (!hit(t.clientX, t.clientY)) { track(t.clientX, t.clientY); return; }
     e.preventDefault();
     dragging = "touch";
