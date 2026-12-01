@@ -4,7 +4,7 @@
 // letters, drops through lines that have text right above them, watches the
 // cursor, dozes off, and panics when you pick him up by the head. If the
 // cursor hovers just above him he may jump up, grab it, swing and flip off.
-// Now and then he cartwheels, climbs up onto the line above, sprints (and
+// Now and then he cartwheels, climbs up or down between lines, sprints (and
 // skids to a teetering stop at the end of a line), reads the words under his
 // feet, dances, sneezes or trips. At the bottom of the page he potters about
 // for a while before heading for the mortar.
@@ -383,12 +383,32 @@
     s.ax = s.cl.xs;
     return true;
   }
+  // Climbing down is the same climb played backwards: knee over the edge,
+  // lower himself until he hangs from the last letter, drop to the line below
+  function tryClimbDown() {
+    const p = s.plat, e = s.dir;
+    if (!p || p.floor || reduce) return false;
+    const edge = e > 0 ? p.r : p.l, xs = edge + e * 8, hy = surface(p, edge - e * 3, 2);
+    for (const q of [...plats, floor]) {
+      if (q === p || (!q.floor && (xs < q.l + 3 || xs > q.r - 3))) continue;
+      const [lo, hi] = bounds(q);
+      if (xs < lo || xs > hi) continue;
+      const feet = surface(q, xs), h = feet - hy;
+      if (h < 22 || h > 66 || !clear(xs, hy - 8, feet - 1, [p, q])) continue;
+      s.cl = { p: q, top: p, e, edge, xs, hy, down: true };
+      startClimb();
+      return true;
+    }
+    return false;
+  }
   function startClimb() {
-    const c = s.cl, { p, e, edge, hy } = c;
+    const c = s.cl, { e, edge, hy } = c, p = c.down ? c.top : c.p;
     s.intent = null;
-    if (!plats.includes(p)) { idle("look", 0.8); return; } // the page moved
+    if (!plats.includes(c.p) && c.p !== floor) { idle("look", 0.8); return; } // the page moved
     s.dir = -e;
-    const x0 = s.x, y0 = s.y, endX = edge - e * 12;
+    // Going down, the climb starts where he'll land and ends where he stands now
+    const x0 = c.down ? c.xs : s.x, y0 = c.down ? surface(c.p, c.xs) - LEG : s.y;
+    const endX = c.down ? s.x : edge - e * 12;
     const hang = { x: edge + e * 3.5, y: hy + 16.3 }; // arms straight, just under the corner
     const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
     const tail = (t) => [
@@ -401,12 +421,14 @@
       ? [K(0, x0, y0, 0.02), K(0.14, x0, y0 + 3, 0.15, "crouch"), K(0.36, hang.x, hang.y, -0.25, "hop"), K(0.64, hang.x, hang.y, -0.25, "hang"), ...tail(0.64)]
       // Low ledge: reach up and scramble straight over
       : [K(0, x0, y0, 0.02), K(0.22, x0, y0, 0.1, "reach"), ...tail(0.22)];
+    c.T = c.keys[c.keys.length - 1].t;
     setMode("climb");
     s.plat = null;
-    if (chance(0.3)) say(pick(["hup", "nngh"]), 0.7);
+    if (c.down) { if (chance(0.4)) say(pick(["careful...", "easy", "hmm"]), 0.9); }
+    else if (chance(0.3)) say(pick(["hup", "nngh"]), 0.7);
   }
   function climb() {
-    const c = s.cl, K = c.keys, T = s.modeT;
+    const c = s.cl, K = c.keys, T = c.down ? Math.max(0, c.T - s.modeT) : s.modeT;
     let i = 1;
     while (i < K.length - 1 && T >= K[i].t) i++;
     const a = K[i - 1], b = K[i], k = clamp((T - a.t) / (b.t - a.t), 0, 1);
@@ -415,10 +437,11 @@
     s.y = a.y + (b.y - a.y) * e;
     if (b.ph === "hang") s.x += Math.sin(k * Math.PI * 2) * 1.5 * c.e; // a little swing
     c.ph = b.ph; c.k = k; c.lean = a.lean + (b.lean - a.lean) * e;
-    if (T >= K[K.length - 1].t) {
-      if (!plats.includes(c.p)) { fallFree(); return; }
+    if (s.modeT >= c.T) {
+      if (!plats.includes(c.p) && c.p !== floor) { fallFree(); return; }
       stand(c.p);
-      idle("dust", 0.8);
+      if (c.down) s.dir = c.e; // turns back round
+      idle(c.down ? "look" : "dust", c.down ? 0.7 : 0.8);
     }
   }
 
@@ -495,6 +518,7 @@
     const p = s.plat;
     if (p.floor) { s.dir *= -1; idle("look", rand(0.6, 1.4)); return; }
     if (s.intent === "sit") { sitAtEdge(); return; }
+    if (chance(0.3) && tryClimbDown()) return;
     const r = Math.random();
     if (r < 0.35) sitAtEdge();
     else if (r < 0.55) { idle("peek", rand(1, 1.8)); say(pick(["...", "hmm", "high"]), 0.8); }
