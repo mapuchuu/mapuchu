@@ -4,8 +4,10 @@
 // letters, drops through lines that have text right above them, watches the
 // cursor, dozes off, and panics when you pick him up by the head. If the
 // cursor hovers just above him he may jump up, grab it, swing and flip off.
-// Now and then he cartwheels, sprints (and skids to a teetering stop at the
-// end of a line), reads the words under his feet, dances, sneezes or trips.
+// Now and then he cartwheels, climbs up onto the line above, sprints (and
+// skids to a teetering stop at the end of a line), reads the words under his
+// feet, dances, sneezes or trips. At the bottom of the page he potters about
+// for a while before heading for the mortar.
 // Press the button again, or dangle him over the box, to put him back.
 (() => {
   const box = document.querySelector(".toybox");
@@ -211,7 +213,7 @@
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | skid | stumble
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | climb | skid | stumble
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
     rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
@@ -221,7 +223,7 @@
     heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
-    run: false, dashT: 0, skidA: 0, cartX: 0, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
+    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
@@ -255,12 +257,17 @@
   function fallFree() { setMode("air"); s.plat = null; s.target = null; }
 
   function choose() {
-    if (s.plat && s.plat.floor) { toMortar(); return; }
+    const fl = s.plat && s.plat.floor;
+    // At the bottom of the page he potters about for a while before heading for the mortar
+    if (fl && (reduce || s.t > s.mortarAt)) { toMortar(); return; }
     if (reduce) { idle("stand", Infinity); return; }
-    if (chance(0.12) && tryJumpUp()) return;
-    if (chance(0.08) && tryCartwheel()) return;
+    if (chance(fl ? 0.3 : 0.16) && tryClimb()) return;
+    if (chance(0.08) && tryJumpUp()) return;
+    if (chance(0.09) && tryCartwheel()) return;
     if (s.mode === "walk" || chance(0.35)) {
-      const kind = pick(["stand", "stand", "look", "look", "stretch", "scratch", "read", "read", "dance", "tap", "sneeze"]);
+      const kinds = ["stand", "stand", "look", "look", "stretch", "scratch", "dance", "tap", "sneeze"];
+      if (!fl) kinds.push("read", "read");
+      const kind = pick(kinds);
       idle(kind, { read: rand(2.5, 4), dance: rand(2, 3.5), tap: rand(1.5, 3), sneeze: 1.6 }[kind]);
       if (kind === "dance") say("\u266A", 1.2);
       if (kind === "read") say(pick(["hmm", "ooh", "huh"]), 0.9);
@@ -268,44 +275,168 @@
       return;
     }
     const dir = chance(0.4) ? -s.dir : s.dir;
-    if (chance(0.18) && s.plat.r - s.plat.l > 140) { run(dir); return; }
+    const [lo, hi] = bounds(s.plat);
+    if (chance(fl ? 0.3 : 0.18) && hi - lo > 140) { run(dir); return; }
     walkOn(dir);
   }
 
-  // ---- Cartwheel: arms and legs spread, rolling along the line ----
-  const CART_ARMS = [[2.2, 0], [-2.2, 0]], CART_LEGS = [[0.55, 0], [-0.55, 0]];
+  // Where he can walk on p. On the floor the mortar stands in the way,
+  // unless he's heading for it.
+  function bounds(p) {
+    if (p.floor && s.intent !== "mortar") return [p.l + 3, Math.min(p.r - 3, mortarGeom().x - 30)];
+    return [p.l + 3, p.r - 3];
+  }
+
+  // ---- Cartwheel: arms up, then hand, hand, foot, foot along the line ----
+  // During the turn he's a rigid star that rolls over whichever hand or
+  // foot is touching the letters, so nothing slides.
+  const CART_ARMS = [[2.3, 0], [-2.3, 0]], CART_LEGS = [[0.7, 0], [-0.7, 0]];
   const CART_PTS = [
-    ...CART_LEGS.map(([th]) => [THIGH * Math.sin(th) + SHIN * Math.sin(th), (THIGH + SHIN) * Math.cos(th)]),
+    ...CART_LEGS.map(([th]) => [LEG * Math.sin(th), LEG * Math.cos(th)]),
     ...CART_ARMS.map(([u]) => [(UPPER + FORE) * Math.sin(u), -SHOULDER + (UPPER + FORE) * Math.cos(u)]),
   ];
-  const CART_D = 54, CART_T = 0.85; // distance and time for one turn
-  // How far below the hip his lowest hand or foot is, at rotation rot
-  const lowest = (rot) => Math.max(...CART_PTS.map(([x, y]) => x * Math.sin(rot) + y * Math.cos(rot)));
+  const CART_IN = 0.3, CART_ROLL = 0.95, CART_OUT = 0.45; // arms up, turn, land
+  // Point i of the star relative to the hip, at rotation rot
+  function cartPt(i, rot, dir = s.dir) {
+    const [x, y] = CART_PTS[i], bx = x * dir, c = Math.cos(rot), sn = Math.sin(rot);
+    return [bx * c - y * sn, bx * sn + y * c];
+  }
+  // How far one turn carries him on flat ground
+  const CART_D = (() => {
+    let x = 0, piv = 0, prev = 0;
+    for (let i = 1; i <= 360; i++) {
+      const r = (i / 360) * Math.PI * 2;
+      x += cartPt(piv, prev, 1)[0] - cartPt(piv, r, 1)[0];
+      let low = -Infinity;
+      for (let j = 0; j < CART_PTS.length; j++) { const y = cartPt(j, r, 1)[1]; if (y > low) { low = y; piv = j; } }
+      prev = r;
+    }
+    return x;
+  })();
   function tryCartwheel() {
     const p = s.plat;
-    if (!p || p.floor) return false;
+    if (!p) return false;
+    const [lo, hi] = bounds(p);
     for (const dir of [s.dir, -s.dir]) {
-      const end = s.x + dir * CART_D;
-      if (end < p.l + 6 || end > p.r - 6) continue;
-      if ([s.x, s.x + dir * CART_D * 0.5, end].some((x) => headroom(p, x) < 34)) continue;
+      const end = s.x + dir * (CART_D + 6);
+      if (end < lo + 3 || end > hi - 3) continue;
+      if ([0, 0.25, 0.5, 0.75, 1].some((k) => headroom(p, s.x + dir * CART_D * k) < 34)) continue;
       s.dir = dir;
-      crouchThen(() => { setMode("cartwheel"); s.cartX = s.x; }, 0.18);
+      setMode("cartwheel");
+      s.cartPiv = 0; // starts rolling over his front foot
       return true;
     }
     return false;
   }
-  function cartwheel() {
-    const k = Math.min(1, s.modeT / CART_T);
-    const e = k * k * (3 - 2 * k) * 0.35 + k * 0.65; // slightly eased
-    s.x = clamp(s.cartX + s.dir * CART_D * e, s.plat.l + 3, s.plat.r - 3);
-    s.rot = s.dir * Math.PI * 2 * e;
-    s.y = surface(s.plat, s.x) - lowest(s.rot);
-    if (k >= 1) {
+  function cartwheel(dt) {
+    const t = s.modeT, p = s.plat;
+    if (t < CART_IN || t >= CART_IN + CART_ROLL) {
       s.rot = 0;
-      stand(s.plat);
-      idle("stand", rand(0.5, 1));
-      if (chance(0.5)) say(pick(["ta-da!", "nailed it", "hup!"]), 0.8);
+      s.y = surface(p, s.x) - LEG;
+      if (t >= CART_IN + CART_ROLL + CART_OUT) {
+        idle("stand", rand(0.5, 1));
+        if (chance(0.5)) say(pick(["ta-da!", "nailed it", "hup!"]), 0.8);
+      }
+      return;
     }
+    const k = (t - CART_IN) / CART_ROLL;
+    const e = 0.45 * k + 0.55 * (0.5 - 0.5 * Math.cos(Math.PI * k)); // eases in and out
+    const r = s.dir * Math.PI * 2 * e;
+    s.x += cartPt(s.cartPiv, s.rot)[0] - cartPt(s.cartPiv, r)[0]; // pivot stays put
+    s.rot = r;
+    let best = Infinity;
+    for (let j = 0; j < CART_PTS.length; j++) {
+      const [px, py] = cartPt(j, r);
+      const y = surface(p, s.x + px, 1) - py;
+      if (y < best) { best = y; s.cartPiv = j; }
+    }
+    s.y = best;
+  }
+
+  // ---- Climbing onto the line above, from just past the end of it ----
+  // He grabs the last letter, hangs, pulls up, gets a knee over and stands.
+  function clear(x, top, bottom, skip) {
+    return !plats.some((q) => !skip.includes(q) && q.r > x - 9 && q.l < x + 9 && q.base > top && q.y < bottom);
+  }
+  function tryClimb() {
+    const cur = s.plat;
+    if (!cur) return false;
+    const [lo, hi] = bounds(cur), opts = [];
+    for (const p of plats) {
+      if (p === cur || p.r - p.l < 30) continue;
+      for (const e of [1, -1]) {
+        const edge = e > 0 ? p.r : p.l, xs = edge + e * 8;
+        if (xs < lo || xs > hi || Math.abs(xs - s.x) > 240) continue;
+        const hy = surface(p, edge - e * 3, 2), feet = surface(cur, xs), h = feet - hy;
+        if (h < 22 || h > 66 || !roomy(p, edge - e * 12)) continue;
+        if (!clear(xs, hy - 8, feet - 1, [p, cur])) continue; // nothing else in the way
+        let ok = true; // the walk there mustn't drop him through his line
+        for (let x = s.x; Math.abs(x - xs) > 10; x += Math.sign(xs - x) * 6) if (!roomy(cur, x)) { ok = false; break; }
+        if (ok) opts.push({ p, e, edge, xs, hy });
+      }
+    }
+    if (!opts.length) return false;
+    s.cl = pick(opts);
+    if (Math.abs(s.cl.xs - s.x) < 3) { startClimb(); return true; }
+    walkOn(s.cl.xs > s.x ? 1 : -1, Infinity);
+    s.intent = "climb";
+    s.ax = s.cl.xs;
+    return true;
+  }
+  function startClimb() {
+    const c = s.cl, { p, e, edge, hy } = c;
+    s.intent = null;
+    if (!plats.includes(p)) { idle("look", 0.8); return; } // the page moved
+    s.dir = -e;
+    const x0 = s.x, y0 = s.y, endX = edge - e * 12;
+    const hang = { x: edge + e * 3.5, y: hy + 16.3 }; // arms straight, just under the corner
+    const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
+    const tail = (t) => [
+      K(t + 0.38, edge + e * 1, hy + 5, 0.4, "pull"), // chest up to the letters
+      K(t + 0.68, edge - e * 4, hy - 6, 0.5, "mantle"), // knee up, hips over
+      K(t + 1.0, endX, surface(p, endX) - LEG, 0.02, "stand"),
+    ];
+    c.keys = y0 > hang.y + 1
+      // Too high to reach: crouch, jump, hang for a moment
+      ? [K(0, x0, y0, 0.02), K(0.14, x0, y0 + 3, 0.15, "crouch"), K(0.36, hang.x, hang.y, -0.25, "hop"), K(0.64, hang.x, hang.y, -0.25, "hang"), ...tail(0.64)]
+      // Low ledge: reach up and scramble straight over
+      : [K(0, x0, y0, 0.02), K(0.22, x0, y0, 0.1, "reach"), ...tail(0.22)];
+    setMode("climb");
+    s.plat = null;
+    if (chance(0.3)) say(pick(["hup", "nngh"]), 0.7);
+  }
+  function climb() {
+    const c = s.cl, K = c.keys, T = s.modeT;
+    let i = 1;
+    while (i < K.length - 1 && T >= K[i].t) i++;
+    const a = K[i - 1], b = K[i], k = clamp((T - a.t) / (b.t - a.t), 0, 1);
+    const e = b.ph === "hop" ? 1 - (1 - k) * (1 - k) : k * k * (3 - 2 * k);
+    s.x = a.x + (b.x - a.x) * e;
+    s.y = a.y + (b.y - a.y) * e;
+    if (b.ph === "hang") s.x += Math.sin(k * Math.PI * 2) * 1.5 * c.e; // a little swing
+    c.ph = b.ph; c.k = k; c.lean = a.lean + (b.lean - a.lean) * e;
+    if (T >= K[K.length - 1].t) {
+      if (!plats.includes(c.p)) { fallFree(); return; }
+      stand(c.p);
+      idle("dust", 0.8);
+    }
+  }
+
+  // Two-bone reach from (sx, sy) toward (tx, ty), in his facing frame.
+  // Returns [first angle, bend] as the pose arrays use them. back: bend
+  // the joint backward (elbows) rather than forward (knees).
+  function reach(sx, sy, tx, ty, L1, L2, back) {
+    let dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy);
+    const dc = clamp(d, 0.5, L1 + L2 - 0.01);
+    dx *= dc / (d || 1); dy *= dc / (d || 1);
+    const base = Math.atan2(dx, dy), al = Math.acos(clamp((L1 * L1 + dc * dc - L2 * L2) / (2 * L1 * dc), -1, 1));
+    // Of the two ways the joint can bend, take the one toward the back (or front)
+    const opts = [base + al, base - al].map((a1) => {
+      const jx = L1 * Math.sin(a1), jy = L1 * Math.cos(a1);
+      return [a1, Math.atan2(dx - jx, dy - jy), jx];
+    });
+    const [a1, a2] = (opts[0][2] < opts[1][2]) === back ? opts[0] : opts[1];
+    return [a1, a2 - a1];
   }
 
   // ---- Sprint: a burst of speed, then a skid and a wobble at the end of the line ----
@@ -322,10 +453,11 @@
   }
   function skid(dt) {
     const v = Math.abs(s.vx) - s.skidA * dt;
-    const lo = s.plat.l + 3, hi = s.plat.r - 3;
+    const [lo, hi] = bounds(s.plat);
     if (v <= 0 || (s.dir > 0 ? s.x >= hi : s.x <= lo)) {
       s.x = clamp(s.x, lo, hi);
       s.vx = 0;
+      if (s.plat.floor) { idle("look", rand(0.6, 1)); say(pick(["phew", "close one"]), 0.8); return; } // nothing to fall off
       idle("teeter", rand(1.1, 1.6));
       say(pick(["whoa!", "woah woah", "eep"]), 0.8);
       return;
@@ -342,7 +474,7 @@
   // ---- Trip over his own feet now and then ----
   function stumble(dt) {
     const k = s.modeT / 0.7;
-    s.x = clamp(s.x + s.dir * WALK * 0.7 * (1 - k) * dt, s.plat.l + 3, s.plat.r - 3);
+    s.x = clamp(s.x + s.dir * WALK * 0.7 * (1 - k) * dt, ...bounds(s.plat));
     if (k >= 1) idle("look", 0.6);
   }
 
@@ -405,7 +537,7 @@
 
   // Cursor hovering just above his head: sometimes jump up and grab it
   function tryGrabCursor() {
-    if (reduce || !ptr.mouse || ptr.sx == null || !s.plat || s.plat.floor) return false;
+    if (reduce || !ptr.mouse || ptr.sx == null || !s.plat) return false;
     if (s.t - s.lastGrab < 4 || s.t - s.lastMove > 2) return false;
     const cx = ptr.sx + scrollX, cy = ptr.sy + scrollY;
     const dx = cx - s.x, up = s.y - SHOULDER - cy;
@@ -734,7 +866,8 @@
       case "held": return held(dt);
       case "hang": return hang(dt);
       case "perch": return perch(dt);
-      case "cartwheel": return cartwheel();
+      case "cartwheel": return cartwheel(dt);
+      case "climb": return climb();
       case "tele":
         if (s.modeT >= TELE + 0.12) { setMode("perch"); s.timer = 0.5; say(pick(["bye!", "night!", "later!"]), 0.7); }
         return;
@@ -816,8 +949,15 @@
 
   function afterLanding() {
     s.impact = 0;
-    if (s.plat.floor) { toMortar(); return; }
-    if (s.intent === "sit" && !s.plat.floor) {
+    if (s.plat.floor) {
+      // Down at the bottom: look around, potter about, then the mortar
+      s.intent = null;
+      s.mortarAt = s.t + rand(5, 12);
+      idle("look", rand(0.8, 1.4));
+      if (chance(0.4)) say(pick(["huh", "where am i", "hm"]), 0.9);
+      return;
+    }
+    if (s.intent === "sit") {
       walkOn(1, Infinity); // walk to the right-hand end of the line
       s.intent = "sit";
       return;
@@ -833,7 +973,8 @@
     s.p += (Math.PI * speed * dt) / (s.run ? 20 : 12);
     s.timer -= dt;
     if (s.intent === "mortar" && (s.dir > 0 ? s.x >= s.ax : s.x <= s.ax)) { s.x = s.ax; climbIn(); return; }
-    const lo = p.l + 3, hi = p.r - 3;
+    if (s.intent === "climb" && (s.dir > 0 ? s.x >= s.ax : s.x <= s.ax)) { s.x = s.ax; startClimb(); return; }
+    const [lo, hi] = bounds(p);
     if (s.run) {
       if ((s.dashT -= dt) <= 0) {
         s.dashT = 0.06;
@@ -994,6 +1135,8 @@
 
   // ---- Poses ----
   const wave = (t) => [1.85 + 0.12 * Math.sin(t * 13), 0.75 + 0.5 * Math.sin(t * 13)];
+  const smooth = (k) => k * k * (3 - 2 * k);
+  const mix = (a, b, k) => a.map(([x, y], i) => [x + (b[i][0] - x) * k, y + (b[i][1] - y) * k]);
   // legs: [thigh angle, knee bend]; arms: [upper angle, elbow bend].
   // Angles are from straight down; positive points the way he faces.
   function pose() {
@@ -1036,14 +1179,74 @@
         P.head = [0, 0];
         break;
       }
-      case "cartwheel":
+      case "cartwheel": {
+        const T = s.modeT, star = { legs: CART_LEGS, arms: CART_ARMS };
+        P.head = [0, 1];
+        P.lean = 0;
+        if (T < CART_IN) {
+          // Arms swing up first, then a step out into the star
+          const k = T / CART_IN, ka = smooth(clamp(k * 1.6, 0, 1)), kl = smooth(clamp(k * 1.6 - 0.6, 0, 1));
+          P.arms = mix(P.arms, star.arms, ka);
+          P.legs = mix(P.legs, star.legs, kl);
+          P.legs[0][1] += 0.5 * Math.sin(Math.PI * kl); // front knee bends as it steps
+          P.lean = -0.12 * ka;
+          P.head = [0, ka];
+        } else if (T < CART_IN + CART_ROLL) {
+          P.ground = false;
+          P.dy = 0;
+          P.legs = star.legs;
+          P.arms = star.arms;
+          P.head = [0, 1 + 3.5 * Math.max(0, -Math.cos(s.rot))]; // tucks his head in upside down, clear of the letters
+        } else {
+          // Lands in the star, holds it a beat, then feet together
+          const k = smooth(clamp(((T - CART_IN - CART_ROLL) / CART_OUT - 0.35) / 0.65, 0, 1));
+          P.arms = mix(star.arms, P.arms, k);
+          P.legs = mix(star.legs, P.legs, k);
+          P.legs[1][1] += 0.4 * Math.sin(Math.PI * k);
+          P.head = [0, 1 - k];
+        }
+        break;
+      }
+      case "climb": {
+        const c = s.cl, k = c.k, ph = c.ph, stand = { legs: P.legs, arms: P.arms };
         P.ground = false;
         P.dy = 0;
-        P.lean = 0;
-        P.legs = CART_LEGS;
-        P.arms = CART_ARMS;
-        P.head = [0, 0];
+        P.lean = c.lean;
+        P.head = ph === "hang" || ph === "hop" ? [-1.5, 1] : [0.5, 0.2]; // head back, looking up at his hands
+        // Hands on the corner of the last letter; they move in as he gets over
+        const gx = c.edge - c.e * (ph === "mantle" ? 1.5 + 5.5 * smooth(k) : ph === "stand" ? 7 : 1.5);
+        const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+        const tx = (gx - s.x) * s.dir, ty = c.hy - s.y;
+        const arm = (o) => reach(sx, sy, tx + o, ty, UPPER, FORE, true);
+        P.arms = [arm(0), arm(-2.5)];
+        const swing = Math.sin(s.t * 8);
+        if (ph === "crouch") {
+          P.legs = mix(stand.legs, [[0.6, 1.2], [0.45, 1.0]], smooth(k));
+          P.arms = mix(stand.arms, [[-0.7, 0.4], [-0.9, 0.4]], smooth(k));
+        } else if (ph === "reach") {
+          P.legs = mix(stand.legs, [[0.25, 0.5], [-0.05, 0.1]], smooth(k));
+          P.arms = mix(stand.arms, P.arms, smooth(k));
+        } else if (ph === "hop") {
+          P.legs = [[0.1, 0.15], [-0.2, 0.25]];
+          P.arms = mix([[-0.6, 0.3], [-0.8, 0.3]], P.arms, smooth(clamp(k * 1.5, 0, 1)));
+        } else if (ph === "hang") {
+          P.legs = [[0.15 + 0.15 * swing, 0.25], [-0.05 + 0.12 * Math.sin(s.t * 8 + 1), 0.35]];
+        } else if (ph === "pull") {
+          // Front knee comes up, the other foot scrabbles at the text
+          const sc = Math.sin(s.t * 22);
+          P.legs = [[0.15 + 1.2 * smooth(k), 0.25 + 1.9 * smooth(k)], [0.15 + 0.25 * sc, 0.6 + 0.35 * sc]];
+        } else if (ph === "mantle") {
+          // Knee onto the letters, then the hips come up over it
+          P.legs = mix([[1.35, 2.15], [0.15, 0.6]], [[0.46, 2.4], [-0.35, 0.3]], smooth(k));
+        } else {
+          // Stands up and lets go
+          const e = smooth(k);
+          P.legs = mix([[0.46, 2.4], [-0.35, 0.3]], stand.legs, e);
+          P.arms = mix(P.arms, [[0.5, 0.6], [0.2, 0.6]], e);
+          P.head = [0.5 * (1 - e), 0.2 * (1 - e)];
+        }
         break;
+      }
       case "idle":
         if (s.kind === "stretch") {
           const e = Math.sin(Math.PI * clamp(s.modeT / 1.6, 0, 1));
@@ -1083,6 +1286,11 @@
           P.lean = 0.3;
           P.head = [1.4, 1.4];
           P.arms = [[0.4, 0.3], [-0.5, 0.3]];
+        } else if (s.kind === "dust") {
+          // Brushing his hands off after a climb
+          const b = Math.sin(t * 20);
+          P.arms = [[1.25 + 0.2 * b, 1.1], [1.0 - 0.2 * b, 1.3]];
+          P.head = [0.4, 0.5];
         } else if (s.kind === "scratch") {
           P.arms = [[2.0, 2.2 + 0.25 * Math.sin(t * 22)], [-0.12, 0.15]];
           P.head = [0.4, 0.3];
