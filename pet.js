@@ -1,9 +1,9 @@
 // A tiny stick figure who lives in the toy box next to the name.
 // Press the red button and he springs out like a jack-in-the-box, lands on
 // the "now" line and sits on its edge. He walks on the actual tops of the
-// letters, crawls where lines are packed close together, watches the cursor,
-// dozes off, and panics when you pick him up by the head.
-// Press the button again and he jumps back in.
+// letters, drops through lines that have text right above them, watches the
+// cursor, dozes off, and panics when you pick him up by the head.
+// Press the button again, or dangle him over the box, to put him back.
 (() => {
   const box = document.querySelector(".toybox");
   const nowEl = document.querySelector(".now");
@@ -34,13 +34,12 @@
   // Body (px). Hip is the origin; y grows downward.
   const THIGH = 7, SHIN = 7, LEG = 14, UPPER = 5, FORE = 5;
   const NECK = 11, SHOULDER = 9.5, HEAD_Y = 15.5, HEAD_R = 4.5;
-  const G = 2200, WALK = 30, CRAWL = 14, TIGHT = 30;
+  const G = 2200, WALK = 30, TIGHT = 30; // TIGHT: min headroom to stand on a line
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const chance = (p) => Math.random() < p;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
-  const lerp = (a, b, k) => a + (b - a) * k;
 
   // ---- Ground: the real top of every letter, in document coordinates ----
   // The browser only gives a box per line, whose top sits above the letters.
@@ -187,7 +186,7 @@
     mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
-    rot: 0, w: 0, ck: 0, // ck: 0 = upright, 1 = crawling
+    rot: 0, w: 0, overBox: false,
     plat: null, target: null, intent: null, after: null, launch: null,
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
@@ -201,7 +200,7 @@
   function setMode(m) { s.mode = m; s.modeT = 0; }
   function say(text, dur = 0.7) { s.bubble = text; s.bubbleT = dur; }
   function stand(p) { s.plat = p; s.y = surface(p, s.x) - LEG; }
-  function edgeX(p, dir) { return dir > 0 ? p.r - 2 : p.l + 2; }
+  function edgeX(p, dir) { return dir > 0 ? p.r - 6 : p.l + 6; } // seat: hips well onto the last letter
 
   function idle(kind, dur) { setMode("idle"); s.kind = kind; s.timer = dur ?? rand(1.2, 3.5); }
   function walkOn(dir, dur) { setMode("walk"); if (dir) s.dir = dir; s.timer = dur ?? rand(2, 6); }
@@ -229,7 +228,7 @@
     if (reduce) { idle("stand", Infinity); return; }
     if (chance(0.12) && tryJumpUp()) return;
     if (s.mode === "walk" || chance(0.35)) {
-      idle(s.ck > 0.5 ? "look" : pick(["stand", "stand", "look", "look", "stretch", "scratch"]));
+      idle(pick(["stand", "stand", "look", "look", "stretch", "scratch"]));
       return;
     }
     walkOn(chance(0.4) ? -s.dir : s.dir);
@@ -242,6 +241,7 @@
     if (!opts.length) return false;
     const p = pick(opts);
     const tx = clamp(s.x + rand(-60, 60), p.l + 8, p.r - 8);
+    if (!roomy(p, tx)) return false;
     s.dir = tx >= s.x ? 1 : -1;
     crouchThen(() => jumpTo(tx, surface(p, tx) - LEG, 0.55, p), 0.22);
     return true;
@@ -263,7 +263,7 @@
     if (!cursorNear(110)) return false;
     s.lastNotice = s.t;
     s.dir = ptr.sx + scrollX >= s.x ? 1 : -1;
-    idle(s.ck < 0.5 && chance(0.5) ? "wave" : "look", 1.6);
+    idle(chance(0.5) ? "wave" : "look", 1.6);
     return true;
   }
   function cursorNear(r) {
@@ -280,7 +280,7 @@
     busy = true;
     openLid();
     const g = boxGeom();
-    Object.assign(s, { x: g.cx, y: g.top + 22, vx: 0, vy: 0, rot: 0, w: 0, ck: 0, dir: 1, sleep: false, bubble: null, impact: 0, plat: null });
+    Object.assign(s, { x: g.cx, y: g.top + 22, vx: 0, vy: 0, rot: 0, w: 0, dir: 1, sleep: false, bubble: null, impact: 0, plat: null });
     parts = [];
     const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
     if (reduce) { s.x = tx; stand(home); sitAtEdge(); return; }
@@ -368,13 +368,12 @@
     }
   }
 
-  // Follow the letter tops, and get down on all fours under a low ceiling
+  // Follow the letter tops
   function ground(dt) {
     const ty = surface(s.plat, s.x) - LEG;
     s.y += (ty - s.y) * Math.min(1, dt * 30);
-    const tight = headroom(s.plat, s.x) < TIGHT ? 1 : 0;
-    s.ck += (tight - s.ck) * Math.min(1, dt * 6);
   }
+  const roomy = (p, x) => p.floor || headroom(p, x) >= TIGHT;
 
   function stepSpring(dt) {
     if (spring.hold > 0 && (spring.hold -= dt) <= 0) { spring.target = 0; spring.k = 220; spring.damp = 12; }
@@ -398,11 +397,11 @@
   function riding(dt) {
     const g = boxGeom();
     s.timer -= dt;
-    if (s.timer <= 0 && spring.target === 0) { spring.target = 62; spring.k = 380; spring.damp = 7; }
+    if (s.timer <= 0 && spring.target === 0) { spring.target = 46; spring.k = 380; spring.damp = 7; }
     s.x = g.cx;
     s.y = g.top + 36 - spring.L - LEG;
     // He leaves partway up; the spring keeps going, sticks up and wobbles, then slides back in
-    if (spring.target > 0 && spring.L >= 40) {
+    if (spring.target > 0 && spring.L >= 36) {
       const { tx, home } = s.launch;
       jumpTo(tx, surface(home, tx) - LEG, 0.45, home, "sit");
       spring.damp = 3.5;
@@ -424,12 +423,13 @@
 
   function walk(dt) {
     const p = s.plat;
-    const speed = lerp(WALK, CRAWL, s.ck);
-    s.x += s.dir * speed * dt;
-    s.p += (Math.PI * speed * dt) / lerp(12, 6, s.ck);
+    s.x += s.dir * WALK * dt;
+    s.p += (Math.PI * WALK * dt) / 12;
     s.timer -= dt;
     const lo = p.l + 3, hi = p.r - 3;
     if (s.dir > 0 ? s.x >= hi : s.x <= lo) { s.x = clamp(s.x, lo, hi); atEdge(); return; }
+    // Text right above his head: drop through to the next line with room
+    if (!roomy(p, s.x)) { fallFree(); s.vx = s.dir * WALK; return; }
     if (s.intent !== "sit" && notice()) return;
     if (s.timer <= 0) choose();
   }
@@ -462,6 +462,13 @@
     const hx = ptr.sx + scrollX, hy = ptr.sy + scrollY;
     s.x = hx - HEAD_Y * Math.sin(s.rot);
     s.y = hy + HEAD_Y * Math.cos(s.rot);
+    // Dangling over the box: open up so he can be dropped in
+    const g = boxGeom(), feet = s.y + LEG;
+    const over = Math.abs(s.x - g.cx) < 22 && feet > g.top - 70 && feet < g.top + 14;
+    if (over !== s.overBox && !busy) {
+      s.overBox = over;
+      over ? openLid() : closeLid();
+    }
     if (panic) {
       if ((s.sweatT -= dt) <= 0 && !reduce) {
         s.sweatT = rand(0.1, 0.22);
@@ -482,7 +489,6 @@
     s.y += s.vy * dt;
     s.w += (-s.rot * 80 - s.w * 6) * dt;
     s.rot += s.w * dt;
-    s.ck += (0 - s.ck) * Math.min(1, dt * 6);
     if (s.target !== "box") {
       if (s.x < floor.l + 2) { s.x = floor.l + 2; s.vx = Math.abs(s.vx) * 0.5; }
       if (s.x > floor.r - 2) { s.x = floor.r - 2; s.vx = -Math.abs(s.vx) * 0.5; }
@@ -498,6 +504,7 @@
     const cands = s.target ? [s.target, floor] : [...plats, floor];
     for (const p of cands) {
       if (!p.floor && (s.x < p.l || s.x > p.r)) continue;
+      if (!roomy(p, s.x)) continue; // no room to stand: fall through
       const top = surface(p, s.x);
       if (prevFeet <= top + 0.5 && feet >= top) { land(p); return; }
     }
@@ -515,7 +522,6 @@
     }
     s.vx = s.vy = s.rot = s.w = 0;
     s.target = null;
-    s.ck = headroom(p, s.x) < TIGHT ? 1 : 0;
     setMode("land");
     s.timer = 0.28;
   }
@@ -534,23 +540,9 @@
   // ---- Poses ----
   // legs: [thigh angle, knee bend]; arms: [upper angle, elbow bend].
   // Angles are from straight down; positive points the way he faces.
-  function crawlPose(moving) {
-    const a = moving ? Math.sin(s.p) * 0.3 : 0;
-    return {
-      lean: 1.4, head: [-1.5, -2.5],
-      legs: [[0.1 + a, 1.65], [0.1 - a, 1.65]],
-      arms: [[0.55 - a, -0.9], [0.55 + a, -0.9]],
-    };
-  }
-  function blend(A, B, k) {
-    if (k < 0.01) return A;
-    const mix = (x, y) => x.map((v, i) => Array.isArray(v) ? mix(v, y[i]) : lerp(v, y[i], k));
-    return { ...A, lean: lerp(A.lean, B.lean, k), head: mix(A.head, B.head), legs: mix(A.legs, B.legs), arms: mix(A.arms, B.arms) };
-  }
-
   function pose() {
     const t = s.t;
-    let P = {
+    const P = {
       lean: 0.02, head: [0, 0.35 * Math.sin(t * 2.2)], ground: true, dy: 0,
       legs: [[0.08, 0.05], [-0.08, 0.05]],
       arms: [[0.12, 0.15], [-0.12, 0.15]],
@@ -562,7 +554,6 @@
         P.arms = [[-a * 0.8, 0.35], [a * 0.8, 0.35]];
         P.lean = 0.07;
         P.head = [0, 0];
-        P = blend(P, crawlPose(true), s.ck);
         break;
       }
       case "idle":
@@ -577,7 +568,6 @@
           P.arms = [[2.0, 2.2 + 0.25 * Math.sin(t * 22)], [-0.12, 0.15]];
           P.head = [0.4, 0.3];
         }
-        P = blend(P, crawlPose(false), s.ck);
         break;
       case "crouch":
       case "land":
@@ -585,13 +575,11 @@
         P.arms = [[0.7, 0.5], [-0.3, 0.5]];
         P.lean = 0.25;
         P.head = [0, 0];
-        P = blend(P, crawlPose(false), s.ck);
         break;
       case "dizzy":
         P.lean = 0.12 * Math.sin(t * 5);
         P.arms = [[0.3 + 0.1 * Math.sin(t * 5), 0.2], [-0.3, 0.2]];
         P.legs = [[0.12, 0.15], [-0.12, 0.15]];
-        P = blend(P, crawlPose(false), s.ck);
         break;
       case "spring":
         P.ground = false;
@@ -630,7 +618,7 @@
       }
       case "sit": {
         P.ground = false;
-        P.dy = -1;
+        P.dy = 0.5;
         const th = Math.PI / 2 - 0.05;
         if (s.sleep) {
           P.legs = [[th, th - 0.08], [th, th - 0.02]];
@@ -678,18 +666,18 @@
     ctx.save();
     clipToBox();
     ctx.strokeStyle = ink;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.25;
     ctx.lineCap = ctx.lineJoin = "round";
     ctx.beginPath();
-    const N = 16;
+    const N = 14;
     for (let i = 0; i <= N; i++) {
       const k = i / N;
-      const zig = i === 0 || i === N ? 0 : i % 2 ? 3.5 : -3.5;
+      const zig = i === 0 || i === N ? 0 : i % 2 ? 2.5 : -2.5;
       const px = x + zig + sway * k, py = base - spring.L * k;
       i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
     }
-    ctx.moveTo(x + sway - 5, top);
-    ctx.lineTo(x + sway + 5, top);
+    ctx.moveTo(x + sway - 3.5, top);
+    ctx.lineTo(x + sway + 3.5, top);
     ctx.stroke();
     ctx.restore();
   }
@@ -761,28 +749,36 @@
     } else if (s.mode === "idle" && s.kind === "look") {
       ex = 1.7 * Math.sin(s.modeT * 2.2);
     }
+    // Two eyes, shifted together toward where he's looking
+    const gx = hx + ex * 0.7, gy = hy + ey * 0.7;
     if (panic) {
-      // Wide eye and an open mouth
+      ctx.lineWidth = 0.9;
+      for (const o of [-1.6, 1.6]) {
+        ctx.beginPath();
+        ctx.arc(gx + o, gy, 1.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(gx + o, gy, 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(hx + ex, hy + ey, 1.7, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(hx + ex, hy + ey, 0.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(hx + 1.6, hy + 2.4, 0.9, 1.2 + 0.3 * Math.sin(s.t * 30), 0, 0, Math.PI * 2);
+      ctx.ellipse(hx + ex * 0.4, hy + 2.5, 0.9, 1.1 + 0.3 * Math.sin(s.t * 30), 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held") {
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(hx + ex - 1.3, hy + ey);
-      ctx.lineTo(hx + ex + 1.3, hy + ey);
+      for (const o of [-1.5, 1.5]) {
+        ctx.moveTo(gx + o - 0.8, gy);
+        ctx.lineTo(gx + o + 0.8, gy);
+      }
       ctx.stroke();
     } else {
-      ctx.beginPath();
-      ctx.arc(hx + ex, hy + ey, 1.15, 0, Math.PI * 2);
-      ctx.fill();
+      for (const o of [-1.5, 1.5]) {
+        ctx.beginPath();
+        ctx.arc(gx + o, gy, 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.restore();
 
@@ -863,7 +859,7 @@
     const dx = cx + scrollX - s.x, dy = cy + scrollY - s.y;
     const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
     const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
-    return Math.abs(lx) < (s.ck > 0.5 ? 20 : 12) && ly > -23 && ly < 15;
+    return Math.abs(lx) < 12 && ly > -23 && ly < 15;
   }
 
   let dragging = null, justDragged = false, hovering = false;
@@ -877,7 +873,7 @@
     s.target = null;
     s.intent = null;
     s.sleep = false;
-    s.ck = 0;
+    s.overBox = false;
     s.w = 0;
     s.heldT = 0;
     s.sweatT = 0;
@@ -897,7 +893,14 @@
   function release() {
     const tap = performance.now() - ptr.downT < 200 && Math.hypot(ptr.sx - ptr.downX, ptr.sy - ptr.downY) < 5;
     fallFree();
-    if (tap) { s.vx = 0; s.vy = -330; say(pick(["hey!", "!", "?"]), 0.7); }
+    if (s.overBox) {
+      // Dropped over the open box: straight in
+      s.overBox = false;
+      busy = true;
+      s.x = boxGeom().cx;
+      s.vx = s.vy = 0;
+      s.target = "box";
+    } else if (tap) { s.vx = 0; s.vy = -330; say(pick(["hey!", "!", "?"]), 0.7); }
     else {
       const { vx, vy } = pointerVelocity();
       s.vx = clamp(vx, -2500, 2500);
