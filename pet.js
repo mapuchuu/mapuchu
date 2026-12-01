@@ -114,6 +114,7 @@
       }
     }
     plats = out;
+    wake();
     floor = { floor: true, l: 6, r: root.clientWidth - 6, y: Math.max(root.scrollHeight, innerHeight) - 2 };
     rebind();
   }
@@ -324,6 +325,7 @@
   }
 
   box.addEventListener("click", () => {
+    wake();
     if (busy || s.mode === "loaded") return;
     if (s.mode === "boxed") letOut();
     else if (s.mode !== "held") putBack();
@@ -341,7 +343,10 @@
   }
   function stepMortar(dt) {
     mortar.recoil = Math.max(0, mortar.recoil - dt * 18);
-    if (s.mode !== "loaded" && s.mortarT <= 0) mortar.tilt += (REST_TILT - mortar.tilt) * Math.min(1, dt * 0.8);
+    if (s.mode !== "loaded" && s.mortarT <= 0) {
+      mortar.tilt += (REST_TILT - mortar.tilt) * Math.min(1, dt * 0.8);
+      if (Math.abs(mortar.tilt - REST_TILT) < 0.002) mortar.tilt = REST_TILT;
+    }
     if (mortar.y == null || mortar.y > floor.y) { mortar.y = floor.y; mortar.vy = 0; return; }
     if (mortar.y < floor.y) {
       mortar.vy += G * dt;
@@ -975,17 +980,42 @@
     ctx.restore();
   }
 
-  let last = performance.now();
-  function frame(now) {
-    step(Math.min(0.05, (now - last) / 1000));
-    last = now;
-    draw();
+  // ---- Frame loop that sleeps when nothing is moving ----
+  // stop: he's in the box and the box, spring and mortar are at rest
+  // slow: he's asleep (only the z's drift), ~9 fps
+  // full: everything else, and briefly after any scroll, resize or input
+  let last = performance.now(), running = false, wokeAt = 0;
+  function wake() {
+    wokeAt = performance.now();
+    if (running) return;
+    running = true;
+    last = performance.now();
     requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+  function pace() {
+    if (performance.now() - wokeAt < 600) return "full";
+    if (
+      s.mode === "boxed" && !busy && !lidOpen() && !parts.length &&
+      spring.L < 0.5 && Math.abs(spring.v) < 1 &&
+      mortar.recoil === 0 && mortar.tilt === REST_TILT && mortar.y === floor.y
+    ) return "stop";
+    if (s.mode === "sit" && s.sleep && !parts.length && !s.follow) return "slow";
+    return "full";
+  }
+  function frame(now) {
+    step(Math.min(s.mode === "sit" ? 0.15 : 0.05, (now - last) / 1000));
+    last = now;
+    draw();
+    const p = pace();
+    if (p === "stop") { running = false; return; }
+    if (p === "slow") setTimeout(() => requestAnimationFrame(frame), 110);
+    else requestAnimationFrame(frame);
+  }
+  wake();
 
   // ---- Layout tracking ----
   addEventListener("resize", () => { resize(); measure(); });
+  addEventListener("scroll", wake, { passive: true }); // redraw at the new scroll position
   new ResizeObserver(() => measure()).observe(document.body);
   if (document.fonts) document.fonts.ready.then(measure);
 
@@ -1010,9 +1040,15 @@
 
   let dragging = null, justDragged = false, hovering = false;
   const setCursor = (c) => { root.style.cursor = c; };
-  function track(x, y) { ptr.sx = x; ptr.sy = y; s.lastMove = s.t; }
+  function track(x, y) {
+    ptr.sx = x;
+    ptr.sy = y;
+    s.lastMove = s.t;
+    if (s.mode !== "boxed") wake(); // he watches the cursor and wakes up
+  }
 
   function grab(x, y) {
+    wake();
     track(x, y);
     setMode("held");
     s.plat = null;
