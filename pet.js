@@ -223,7 +223,7 @@
     heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
-    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, ikH: 0, ikT: 0, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
+    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
@@ -1451,26 +1451,43 @@
   function footIK(P, low) {
     const p = s.plat, dt = clamp(s.t - s.ikT, 0, 0.1);
     s.ikT = s.t;
-    if (!p || p.floor || !IK_MODES.includes(s.mode) || s.rot) { s.ikH = 0; return; }
+    if (!p || p.floor || !IK_MODES.includes(s.mode) || s.rot) { s.ikG = null; return; }
     const G = s.y + LEG, feet = []; // where the old pose puts his lowest point
+    // Letter tops step up and down at their edges. Each foot's ground height
+    // follows the letter under it on a critically damped spring, starting
+    // from rest, or the knee snaps as a foot crosses an edge.
+    const fresh = !s.ikG, W = 22;
+    if (fresh) { s.ikG = [0, 0]; s.ikV = [0, 0]; }
     let H = -Infinity;
-    for (const [th, b] of P.legs) {
+    P.legs.forEach(([th, b], i) => {
       const kx = THIGH * Math.sin(th), ky = THIGH * Math.cos(th);
       const fx = kx + SHIN * Math.sin(th - b), fy = ky + SHIN * Math.cos(th - b);
+      const g = surface(p, s.x + s.dir * fx, 2);
+      if (fresh) s.ikG[i] = g;
+      else {
+        for (let n = Math.ceil(dt * 120), h = dt / n; n--; ) { // small steps stay stable at low frame rates
+          s.ikV[i] += (W * W * (g - s.ikG[i]) - 2 * W * s.ikV[i]) * h;
+          s.ikG[i] += s.ikV[i] * h;
+        }
+      }
       // How much lower (+) or higher (-) the letter under this foot is. Only a
       // little lower: he shouldn't sink into a period or the gap between words.
-      const d = clamp(surface(p, s.x + s.dir * fx, 2) - G, -6, 2);
-      const planted = fy > low - 1.5;
-      if (planted) H = Math.max(H, d);
-      feet.push([fx, fy, d, planted]);
-    }
-    if (H === -Infinity) H = 0;
-    s.ikH += (H - s.ikH) * Math.min(1, dt * 18);
-    const h = s.ikH;
+      const d = clamp(s.ikG[i] - G, -6, 2);
+      // 1 when the foot is on the ground, 0 when it's up, blended in between
+      const w = clamp((fy - (low - 2.5)) / 1.5, 0, 1);
+      H = Math.max(H, d - (1 - w) * 8); // the hips follow the feet on the ground
+      feet.push([fx, fy, d, w]);
+    });
+    // Kept as a height on the page, so the hips glide even when the letter
+    // under his middle (which the body follows) steps up or down
+    const A = G + clamp(H, -6, 2);
+    s.ikH = fresh ? A : s.ikH + (A - s.ikH) * Math.min(1, dt * 14);
+    const h = clamp(s.ikH - G, -8, 8);
     P.dy += h;
-    feet.forEach(([fx, fy, d, planted], i) => {
+    feet.forEach(([fx, fy, d, w], i) => {
       const gy = low + d - h; // that letter's top, in his hip frame
-      const ty = planted ? fy + d - h : Math.min(fy, gy - 0.5); // swinging feet clear the letters
+      const up = Math.min(fy, gy - 0.5); // swinging feet clear the letters
+      const ty = up + (fy + d - h - up) * w;
       if (Math.abs(ty - fy) < 0.05) return;
       const [a, f] = reach(0, 0, fx, ty, THIGH, SHIN, false);
       P.legs[i] = [a, -f];
