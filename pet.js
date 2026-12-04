@@ -223,7 +223,7 @@
     heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
-    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
+    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, ikH: 0, ikT: 0, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
@@ -424,6 +424,7 @@
     c.T = c.keys[c.keys.length - 1].t;
     setMode("climb");
     s.plat = null;
+    climb(); // set the first pose now, so the frame drawn next has one
     if (c.down) { if (chance(0.4)) say(pick(["careful...", "easy", "hmm"]), 0.9); }
     else if (chance(0.3)) say(pick(["hup", "nngh"]), 0.7);
   }
@@ -1436,8 +1437,44 @@
       const shy = -Math.cos(P.lean) * SHOULDER;
       for (const [u, f] of P.arms) low = Math.max(low, shy + UPPER * Math.cos(u) + FORE * Math.cos(u + f));
       P.dy = LEG - low;
+      footIK(P, low);
     }
     return P;
+  }
+
+  // ---- Feet on the letters ----
+  // The body follows the tallest letter near his middle. When he's walking
+  // or standing, each foot finds the letter under it instead: the hips sit
+  // over the lower one and the other knee bends to reach the taller letter,
+  // so he doesn't hop up and down as tall letters pass under him.
+  const IK_MODES = ["walk", "idle", "skid", "crouch", "stumble"];
+  function footIK(P, low) {
+    const p = s.plat, dt = clamp(s.t - s.ikT, 0, 0.1);
+    s.ikT = s.t;
+    if (!p || p.floor || !IK_MODES.includes(s.mode) || s.rot) { s.ikH = 0; return; }
+    const G = s.y + LEG, feet = []; // where the old pose puts his lowest point
+    let H = -Infinity;
+    for (const [th, b] of P.legs) {
+      const kx = THIGH * Math.sin(th), ky = THIGH * Math.cos(th);
+      const fx = kx + SHIN * Math.sin(th - b), fy = ky + SHIN * Math.cos(th - b);
+      // How much lower (+) or higher (-) the letter under this foot is. Only a
+      // little lower: he shouldn't sink into a period or the gap between words.
+      const d = clamp(surface(p, s.x + s.dir * fx, 2) - G, -6, 2);
+      const planted = fy > low - 1.5;
+      if (planted) H = Math.max(H, d);
+      feet.push([fx, fy, d, planted]);
+    }
+    if (H === -Infinity) H = 0;
+    s.ikH += (H - s.ikH) * Math.min(1, dt * 18);
+    const h = s.ikH;
+    P.dy += h;
+    feet.forEach(([fx, fy, d, planted], i) => {
+      const gy = low + d - h; // that letter's top, in his hip frame
+      const ty = planted ? fy + d - h : Math.min(fy, gy - 0.5); // swinging feet clear the letters
+      if (Math.abs(ty - fy) < 0.05) return;
+      const [a, f] = reach(0, 0, fx, ty, THIGH, SHIN, false);
+      P.legs[i] = [a, -f];
+    });
   }
 
   // ---- Drawing ----
