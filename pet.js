@@ -1538,16 +1538,25 @@
   }
 
   // ---- Face photos ----
-  // Cut-out photos of Matthew's head, made with faces.py. A mood without its
-  // own photo uses the neutral one; until that loads he has the drawn face.
+  // Cut-out photos of Matthew's head, made with faces.py at the exact pixel
+  // size the head is drawn at on 1x, 1.5x, 2x and 3x screens. A mood without
+  // its own photo uses the neutral one; until that loads he has the drawn face.
   const FACE_MOODS = ["neutral"]; // add "panic", "closed", "worried", "down" as photos arrive
-  const faces = {};
-  for (const m of FACE_MOODS) {
-    const im = new Image();
-    im.decoding = "async";
-    im.src = `faces/${m}.webp?v=2`;
-    faces[m] = im;
+  const FACE_D = [1, 1.5, 2, 3];
+  const faceCache = {};
+  function faceFor(m) {
+    const d = FACE_D.find((x) => x >= dpr - 0.01) || 3; // the next size up for this screen
+    const key = m + "@" + d;
+    let im = faceCache[key];
+    if (!im) {
+      im = faceCache[key] = new Image();
+      im.decoding = "async";
+      im.d = d;
+      im.src = `faces/${m}@${d}x.webp?v=3`;
+    }
+    return im;
   }
+  faceFor("neutral"); // start loading now
   const ready = (im) => im && im.complete && im.naturalWidth > 0;
   function faceImg() {
     let m = "neutral";
@@ -1555,7 +1564,30 @@
     else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held" || (s.mode === "idle" && s.kind === "sneeze" && s.modeT > 0.9)) m = "closed";
     else if (s.mode === "stumble" || (s.mode === "idle" && s.kind === "teeter")) m = "worried";
     else if (s.mode === "idle" && (s.kind === "read" || s.kind === "peek")) m = "down";
-    return ready(faces[m]) ? faces[m] : ready(faces.neutral) ? faces.neutral : null;
+    const im = FACE_MOODS.includes(m) ? faceFor(m) : null, n = faceFor("neutral");
+    return ready(im) ? im : ready(n) ? n : null;
+  }
+
+  // The head photo, centred on (hx, hy) in his own frame. Upright, with an
+  // image made for this screen, it goes down pixel for pixel on the screen's
+  // own grid, so nothing resamples (and softens) it. Tilted, it's scaled
+  // with the browser's best smoothing.
+  function drawFace(im, hx, hy) {
+    const w = im.naturalWidth, h = im.naturalHeight;
+    if (!s.rot && s.mode !== "tele" && Math.abs(im.d - dpr) < 0.01) {
+      const c = ctx.getTransform().transformPoint(new DOMPoint(hx, hy));
+      const left = Math.round(c.x - w / 2), top = Math.round(c.y - h / 2);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (s.dir < 0) { ctx.translate(left + w, top); ctx.scale(-1, 1); ctx.drawImage(im, 0, 0); }
+      else ctx.drawImage(im, left, top);
+      ctx.restore();
+      return;
+    }
+    ctx.save();
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(im, hx - w / im.d / 2, hy - h / im.d / 2, w / im.d, h / im.d);
+    ctx.restore();
   }
 
   // ---- Drawing ----
@@ -1673,11 +1705,8 @@
 
     const hx = sl * HEAD_Y + P.head[0], hy = -cl * HEAD_Y + P.head[1];
     const photo = faceImg();
-    if (photo) {
-      // The cut-out head, outline and all, chin on the neck
-      const ih = HEAD_R * 2, iw = (ih * photo.naturalWidth) / photo.naturalHeight;
-      ctx.drawImage(photo, hx - iw / 2, hy - HEAD_R, iw, ih);
-    } else {
+    if (photo) drawFace(photo, hx, hy);
+    else {
       ctx.beginPath();
       ctx.arc(hx, hy + 2, HEAD_R - 2, 0, Math.PI * 2);
       ctx.stroke();
