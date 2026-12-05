@@ -53,9 +53,11 @@
   }
 
   // Body (px). Hip is the origin; y grows downward.
-  const THIGH = 7, SHIN = 7, LEG = 14, UPPER = 5, FORE = 5;
-  const NECK = 11, SHOULDER = 9.5, HEAD_Y = 15.5, HEAD_R = 4.5;
-  const G = 2200, WALK = 30, TIGHT = 30; // TIGHT: min headroom to stand on a line
+  const THIGH = 7, SHIN = 7, LEG = 14, UPPER = 6.5, FORE = 6.5; // long arms, to reach round the big head
+  // HEAD_R: half the head's height. It's a bobblehead, so the face photo reads;
+  // the chin sits on the top of the neck.
+  const NECK = 11, SHOULDER = 9.5, HEAD_R = 9.5, HEAD_Y = NECK - 1 + HEAD_R, HEAD_W = HEAD_R * 0.75; // HEAD_W: half its width
+  const G = 2200, WALK = 30, TIGHT = 44; // TIGHT: min headroom to stand on a line
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const chance = (p) => Math.random() < p;
@@ -290,12 +292,15 @@
   // ---- Cartwheel: arms up, then hand, hand, foot, foot along the line ----
   // During the turn he's a rigid star that rolls over whichever hand or
   // foot is touching the letters, so nothing slides.
-  const CART_ARMS = [[2.3, 0], [-2.3, 0]], CART_LEGS = [[0.7, 0], [-0.7, 0]];
+  const CART_ARMS = [[2.45, 0], [-2.45, 0]], CART_LEGS = [[0.7, 0], [-0.7, 0]];
   const CART_PTS = [
     ...CART_LEGS.map(([th]) => [LEG * Math.sin(th), LEG * Math.cos(th)]),
     ...CART_ARMS.map(([u]) => [(UPPER + FORE) * Math.sin(u), -SHOULDER + (UPPER + FORE) * Math.cos(u)]),
   ];
   const CART_IN = 0.3, CART_ROLL = 0.95, CART_OUT = 0.45; // arms up, turn, land
+  // Upside down his hands are on the letters; the head tucks in by however
+  // far its top would otherwise poke past them
+  const CART_TUCK = Math.max(0, HEAD_Y + HEAD_R + 0.5 + CART_PTS[2][1]); // CART_PTS[2][1]: the hand's height (negative is up)
   // Point i of the star relative to the hip, at rotation rot
   function cartPt(i, rot, dir = s.dir) {
     const [x, y] = CART_PTS[i], bx = x * dir, c = Math.cos(rot), sn = Math.sin(rot);
@@ -365,11 +370,11 @@
     for (const p of plats) {
       if (p === cur || p.r - p.l < 30) continue;
       for (const e of [1, -1]) {
-        const edge = e > 0 ? p.r : p.l, xs = edge + e * 8;
+        const edge = e > 0 ? p.r : p.l, xs = edge + e * LEDGE_GAP;
         if (xs < lo || xs > hi || Math.abs(xs - s.x) > 240) continue;
         const hy = surface(p, edge - e * 3, 2), feet = surface(cur, xs), h = feet - hy;
-        if (h < 22 || h > 66 || !roomy(p, edge - e * 12)) continue;
-        if (!clear(xs, hy - 8, feet - 1, [p, cur])) continue; // nothing else in the way
+        if (h < 22 || h > 66 || !roomy(p, edge - e * 12) || !roomy(p, edge - e * 4)) continue; // room to get his head over
+        if (!clear(xs, hy - 12, feet - 1, [p, cur])) continue; // nothing else in the way
         let ok = true; // the walk there mustn't drop him through his line
         for (let x = s.x; Math.abs(x - xs) > 10; x += Math.sign(xs - x) * 6) if (!roomy(cur, x)) { ok = false; break; }
         if (ok) opts.push({ p, e, edge, xs, hy });
@@ -388,19 +393,20 @@
   function tryClimbDown() {
     const p = s.plat, e = s.dir;
     if (!p || p.floor || reduce) return false;
-    const edge = e > 0 ? p.r : p.l, xs = edge + e * 8, hy = surface(p, edge - e * 3, 2);
+    const edge = e > 0 ? p.r : p.l, xs = edge + e * LEDGE_GAP, hy = surface(p, edge - e * 3, 2);
     for (const q of [...plats, floor]) {
       if (q === p || (!q.floor && (xs < q.l + 3 || xs > q.r - 3))) continue;
       const [lo, hi] = bounds(q);
       if (xs < lo || xs > hi) continue;
       const feet = surface(q, xs), h = feet - hy;
-      if (h < 22 || h > 66 || !clear(xs, hy - 8, feet - 1, [p, q])) continue;
+      if (h < 22 || h > 66 || !clear(xs, hy - 12, feet - 1, [p, q])) continue;
       s.cl = { p: q, top: p, e, edge, xs, hy, down: true };
       startClimb();
       return true;
     }
     return false;
   }
+  const LEDGE_GAP = Math.ceil(HEAD_W) + 4; // where he stands below a ledge: head clear of its letters
   function startClimb() {
     const c = s.cl, { e, edge, hy } = c, p = c.down ? c.top : c.p;
     s.intent = null;
@@ -409,10 +415,11 @@
     // Going down, the climb starts where he'll land and ends where he stands now
     const x0 = c.down ? c.xs : s.x, y0 = c.down ? surface(c.p, c.xs) - LEG : s.y;
     const endX = c.down ? s.x : edge - e * 12;
-    const hang = { x: edge + e * 3.5, y: hy + 16.3 }; // arms straight, just under the corner
+    const L = UPPER + FORE; // arms straight up to the corner at about 45 degrees
+    const hang = { x: edge + e * (0.735 * L - 3.85), y: hy + 0.71 * L + 9.2 };
     const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
     const tail = (t) => [
-      K(t + 0.38, edge + e * 1, hy + 5, 0.4, "pull"), // chest up to the letters
+      K(t + 0.38, edge + e * 1, hy + 3, 0.4, "pull"), // chest up to the letters, head clear above them
       K(t + 0.68, edge - e * 4, hy - 6, 0.5, "mantle"), // knee up, hips over
       K(t + 1.0, endX, surface(p, endX) - LEG, 0.02, "stand"),
     ];
@@ -486,6 +493,8 @@
       say(pick(["whoa!", "woah woah", "eep"]), 0.8);
       return;
     }
+    // Text too low overhead for his head: stop short of it
+    if (!roomy(s.plat, s.x + s.dir * 3)) { s.vx = 0; idle("look", rand(0.6, 1)); say(pick(["phew", "close one"]), 0.8); return; }
     s.vx = s.dir * v;
     s.x += s.vx * dt;
   }
@@ -553,7 +562,7 @@
   // ---- Swinging from the cursor ----
   // He hangs by one hand, so the body slants under it. HAND is that hand in
   // his own coordinates (hip at the origin, facing right).
-  const HANG_ARM = [-(Math.PI - 1.1), -0.6];
+  const HANG_ARM = reach(0, -SHOULDER, -(HEAD_R * 0.75 + 1), -SHOULDER - (UPPER + FORE) * 0.82, UPPER, FORE, true); // hand up beside his head
   const HAND = (() => {
     const [u, f] = HANG_ARM;
     const ex = UPPER * Math.sin(u), ey = -SHOULDER + UPPER * Math.cos(u);
@@ -1228,7 +1237,10 @@
           P.dy = 0;
           P.legs = star.legs;
           P.arms = star.arms;
-          P.head = [0, 1 + 3.5 * Math.max(0, -Math.cos(s.rot))]; // tucks his head in upside down, clear of the letters
+          // Head lifts away from the letters: tucked in upside down, craned up
+          // when he's sideways (world "up" is (-sin, -cos) in his own frame)
+          const lift = CART_TUCK * Math.max(0, -Math.cos(s.rot)) + 4 * Math.abs(Math.sin(s.rot));
+          P.head = [-Math.sin(s.rot) * s.dir * lift, 1 - Math.cos(s.rot) * lift];
         } else {
           // Lands in the star, holds it a beat, then feet together
           const k = smooth(clamp(((T - CART_IN - CART_ROLL) / CART_OUT - 0.35) / 0.65, 0, 1));
@@ -1282,16 +1294,17 @@
       case "idle":
         if (s.kind === "stretch") {
           const e = Math.sin(Math.PI * clamp(s.modeT / 1.6, 0, 1));
-          P.arms = [[0.12 + 2.75 * e, 0.15], [-0.12 - 2.75 * e, 0.15]];
+          P.arms = [[0.12 + 1.8 * e, 0.15], [-0.12 - 1.8 * e, 0.15]]; // a wide V, clear of his head
           P.lean = 0.02 - 0.14 * e;
           P.head = [-0.6 * e, -0.4 * e];
         } else if (s.kind === "wave") {
           P.arms = [wave(t), [-0.12, 0.15]];
         } else if (s.kind === "read") {
           // Head down over the letters, hand on chin
-          P.arms = [[1.25, 1.4], [-0.15, 0.15]];
           P.head = [0.9, 1.1];
           P.lean = 0.12;
+          const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+          P.arms = [reach(sx, sy, sx + 3.5, -(NECK - 1) + P.head[1] + 1, UPPER, FORE, false), [-0.15, 0.15]];
         } else if (s.kind === "dance") {
           const b = Math.sin(t * 9);
           P.legs = [[0.15 + 0.2 * b, 0.25 + 0.35 * Math.max(0, b)], [-0.15 + 0.2 * b, 0.25 + 0.35 * Math.max(0, -b)]];
@@ -1306,7 +1319,10 @@
           const k = s.modeT;
           P.lean = k < 1.05 ? -0.25 * (k / 1.05) : 0.35 * Math.exp(-(k - 1.05) * 6);
           P.head = k < 1.05 ? [-0.8 * (k / 1.05), -0.5] : [1.2 * Math.exp(-(k - 1.05) * 6), 0.8];
-          P.arms = [[0.5, 1.4], [-0.12, 0.15]];
+          // Hand up over his mouth
+          const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+          const mx = Math.sin(P.lean) * HEAD_Y + P.head[0] + 1, my = -Math.cos(P.lean) * HEAD_Y + P.head[1] + HEAD_R * 0.45;
+          P.arms = [reach(sx, sy, mx, my, UPPER, FORE, false), [-0.12, 0.15]];
         } else if (s.kind === "teeter") {
           // Windmilling his arms at the very edge
           const w = t * 16;
@@ -1324,8 +1340,10 @@
           P.arms = [[1.25 + 0.2 * b, 1.1], [1.0 - 0.2 * b, 1.3]];
           P.head = [0.4, 0.5];
         } else if (s.kind === "scratch") {
-          P.arms = [[2.0, 2.2 + 0.25 * Math.sin(t * 22)], [-0.12, 0.15]];
           P.head = [0.4, 0.3];
+          // Hand at the side of his head, fingers going
+          const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+          P.arms = [reach(sx, sy, HEAD_R * 0.6 + P.head[0], -HEAD_Y - 2 + 0.8 * Math.sin(t * 22), UPPER, FORE, false), [-0.12, 0.15]];
         }
         break;
       case "crouch":
@@ -1438,8 +1456,33 @@
       for (const [u, f] of P.arms) low = Math.max(low, shy + UPPER * Math.cos(u) + FORE * Math.cos(u + f));
       P.dy = LEG - low;
       footIK(P, low);
+      headClear(P);
     }
     return P;
+  }
+
+  // Is there text (other than line p) inside the head's box at (x, y)?
+  function textAt(x, y, p) {
+    const hw = HEAD_W - 0.5, hh = HEAD_R - 0.5;
+    for (const q of plats) {
+      if (q === p || q.base < y - hh || q.l > x + hw || q.r < x - hw) continue;
+      for (const g of q.segs) if (g.l < x + hw && g.r > x - hw && g.top < y + hh) return true;
+    }
+    return false;
+  }
+  // Standing or walking, a lean or a head tilt mustn't put his big head into
+  // the line above: he straightens up as far as he needs to instead
+  function headClear(P) {
+    const p = s.plat;
+    if (!p || p.floor || s.rot) return;
+    const lean = P.lean, h0 = P.head[0];
+    for (const k of [1, 0.6, 0.3, 0]) {
+      P.lean = lean * k;
+      P.head[0] = h0 * k;
+      const x = s.x + s.dir * (Math.sin(P.lean) * HEAD_Y + P.head[0]);
+      const y = s.y + P.dy - Math.cos(P.lean) * HEAD_Y + P.head[1];
+      if (!textAt(x, y, p)) return;
+    }
   }
 
   // ---- Feet on the letters ----
@@ -1492,6 +1535,27 @@
       const [a, f] = reach(0, 0, fx, ty, THIGH, SHIN, false);
       P.legs[i] = [a, -f];
     });
+  }
+
+  // ---- Face photos ----
+  // Cut-out photos of Matthew's head, made with faces.py. A mood without its
+  // own photo uses the neutral one; until that loads he has the drawn face.
+  const FACE_MOODS = ["neutral"]; // add "panic", "closed", "worried", "down" as photos arrive
+  const faces = {};
+  for (const m of FACE_MOODS) {
+    const im = new Image();
+    im.decoding = "async";
+    im.src = `faces/${m}.webp?v=2`;
+    faces[m] = im;
+  }
+  const ready = (im) => im && im.complete && im.naturalWidth > 0;
+  function faceImg() {
+    let m = "neutral";
+    if (s.mode === "held" && s.heldT < 2.6) m = "panic";
+    else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held" || (s.mode === "idle" && s.kind === "sneeze" && s.modeT > 0.9)) m = "closed";
+    else if (s.mode === "stumble" || (s.mode === "idle" && s.kind === "teeter")) m = "worried";
+    else if (s.mode === "idle" && (s.kind === "read" || s.kind === "peek")) m = "down";
+    return ready(faces[m]) ? faces[m] : ready(faces.neutral) ? faces.neutral : null;
   }
 
   // ---- Drawing ----
@@ -1588,70 +1652,91 @@
       ctx.lineTo(kx, ky);
       ctx.lineTo(kx + SHIN * Math.sin(th - b), ky + SHIN * Math.cos(th - b));
     }
-    const shx = sl * SHOULDER, shy = -cl * SHOULDER;
-    for (const [u, f] of P.arms) {
-      const ex = shx + UPPER * Math.sin(u), ey = shy + UPPER * Math.cos(u);
-      ctx.moveTo(shx, shy);
-      ctx.lineTo(ex, ey);
-      ctx.lineTo(ex + FORE * Math.sin(u + f), ey + FORE * Math.cos(u + f));
-    }
     ctx.stroke();
 
+    // Arms go behind the big head, except when his hands are meant to be at
+    // it (scratching, chin in hand) or holding on to something above him
+    const shx = sl * SHOULDER, shy = -cl * SHOULDER;
+    const arms = () => {
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const [u, f] of P.arms) {
+        const ex = shx + UPPER * Math.sin(u), ey = shy + UPPER * Math.cos(u);
+        ctx.moveTo(shx, shy);
+        ctx.lineTo(ex, ey);
+        ctx.lineTo(ex + FORE * Math.sin(u + f), ey + FORE * Math.cos(u + f));
+      }
+      ctx.stroke();
+    };
+    const gripping = s.mode === "climb" || s.mode === "hang" || (s.mode === "idle" && ["scratch", "read", "sneeze"].includes(s.kind));
+    if (!gripping) arms();
+
     const hx = sl * HEAD_Y + P.head[0], hy = -cl * HEAD_Y + P.head[1];
-    ctx.beginPath();
-    ctx.arc(hx, hy, HEAD_R, 0, Math.PI * 2);
-    ctx.stroke();
+    const photo = faceImg();
+    if (photo) {
+      // The cut-out head, outline and all, chin on the neck
+      const ih = HEAD_R * 2, iw = (ih * photo.naturalWidth) / photo.naturalHeight;
+      ctx.drawImage(photo, hx - iw / 2, hy - HEAD_R, iw, ih);
+    } else {
+      ctx.beginPath();
+      ctx.arc(hx, hy + 2, HEAD_R - 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (gripping) arms();
 
     const m = ctx.getTransform();
     const hs = m.transformPoint(new DOMPoint(hx, hy));
     const headX = hs.x / dpr, headY = hs.y / dpr;
 
-    // Face
-    const panic = s.mode === "held" && s.heldT < 2.6;
-    let ex = 1.6, ey = -0.2;
-    if (panic) { ex = 1.1; ey = -0.8; }
-    else if (s.mode === "held") { ex = 0.8; ey = 0.6; }
-    else if (s.mode === "idle" && (s.kind === "read" || s.kind === "peek")) { ex = 1.3; ey = 1.2; }
-    else if (s.mode === "stumble" || (s.mode === "idle" && s.kind === "teeter")) { ex = 1.1; ey = -0.8; }
-    else if (ptr.sx != null && s.t - s.lastMove < 4) {
-      const dx = ptr.sx + scrollX - (headX + VX), dy = ptr.sy + scrollY - (headY + VY), d = Math.hypot(dx, dy);
-      if (d < 260 && d > 1) {
-        const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
-        ex = ((dx * c - dy * sn) / d) * 1.7 * s.dir;
-        ey = ((dx * sn + dy * c) / d) * 1.7;
+    // Drawn face, until the photo has loaded
+    if (!photo) {
+      const panic = s.mode === "held" && s.heldT < 2.6;
+      let ex = 1.6, ey = -0.2;
+      if (panic) { ex = 1.1; ey = -0.8; }
+      else if (s.mode === "held") { ex = 0.8; ey = 0.6; }
+      else if (s.mode === "idle" && (s.kind === "read" || s.kind === "peek")) { ex = 1.3; ey = 1.2; }
+      else if (s.mode === "stumble" || (s.mode === "idle" && s.kind === "teeter")) { ex = 1.1; ey = -0.8; }
+      else if (ptr.sx != null && s.t - s.lastMove < 4) {
+        const dx = ptr.sx + scrollX - (headX + VX), dy = ptr.sy + scrollY - (headY + VY), d = Math.hypot(dx, dy);
+        if (d < 260 && d > 1) {
+          const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
+          ex = ((dx * c - dy * sn) / d) * 1.7 * s.dir;
+          ey = ((dx * sn + dy * c) / d) * 1.7;
+        }
+      } else if (s.mode === "idle" && s.kind === "look") {
+        ex = 1.7 * Math.sin(s.modeT * 2.2);
       }
-    } else if (s.mode === "idle" && s.kind === "look") {
-      ex = 1.7 * Math.sin(s.modeT * 2.2);
-    }
-    // Two eyes, shifted together toward where he's looking
-    const gx = hx + ex * 0.7, gy = hy + ey * 0.7;
-    if (panic) {
-      ctx.lineWidth = 0.9;
-      for (const o of [-1.6, 1.6]) {
+      // Two eyes, shifted together toward where he's looking
+      const gx = hx + ex * 0.7, gy = hy + ey * 0.7;
+      if (panic) {
+        ctx.lineWidth = 0.9;
+        for (const o of [-1.6, 1.6]) {
+          ctx.beginPath();
+          ctx.arc(gx + o, gy, 1.2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(gx + o, gy, 0.45, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.arc(gx + o, gy, 1.2, 0, Math.PI * 2);
+        ctx.ellipse(hx + ex * 0.4, hy + 2.5, 0.9, 1.1 + 0.3 * Math.sin(s.t * 30), 0, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held" || (s.mode === "idle" && s.kind === "sneeze" && s.modeT > 0.9)) {
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.arc(gx + o, gy, 0.45, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(hx + ex * 0.4, hy + 2.5, 0.9, 1.1 + 0.3 * Math.sin(s.t * 30), 0, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held" || (s.mode === "idle" && s.kind === "sneeze" && s.modeT > 0.9)) {
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (const o of [-1.5, 1.5]) {
-        ctx.moveTo(gx + o - 0.8, gy);
-        ctx.lineTo(gx + o + 0.8, gy);
-      }
-      ctx.stroke();
-    } else {
-      for (const o of [-1.5, 1.5]) {
-        ctx.beginPath();
-        ctx.arc(gx + o, gy, 0.85, 0, Math.PI * 2);
-        ctx.fill();
+        for (const o of [-1.5, 1.5]) {
+          ctx.moveTo(gx + o - 0.8, gy);
+          ctx.lineTo(gx + o + 0.8, gy);
+        }
+        ctx.stroke();
+      } else {
+        for (const o of [-1.5, 1.5]) {
+          ctx.beginPath();
+          ctx.arc(gx + o, gy, 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
     ctx.restore();
@@ -1662,14 +1747,14 @@
     ctx.textAlign = "center";
     if (s.bubble) {
       ctx.font = "600 11px Inter, system-ui, sans-serif";
-      ctx.fillText(s.bubble, headX, headY - 9);
+      ctx.fillText(s.bubble, headX, headY - HEAD_R - 5);
     }
     if (s.sleep) {
       for (let i = 0; i < 3; i++) {
         const ph = (s.t * 0.5 + i / 3) % 1;
         ctx.globalAlpha = Math.sin(Math.PI * ph);
         ctx.font = `500 ${7 + ph * 4}px Inter, system-ui, sans-serif`;
-        ctx.fillText("z", headX + 6 + ph * 8, headY - 5 - ph * 16);
+        ctx.fillText("z", headX + HEAD_R + 2 + ph * 8, headY - HEAD_R - 1 - ph * 16);
       }
       ctx.globalAlpha = 1;
     }
@@ -1677,7 +1762,7 @@
       ctx.lineWidth = 1;
       for (let i = 0; i < 3; i++) {
         const a = s.t * 6 + (i * Math.PI * 2) / 3;
-        const x = headX + Math.cos(a) * 7, y = headY - 7 + Math.sin(a) * 2.5;
+        const x = headX + Math.cos(a) * (HEAD_R + 3), y = headY - HEAD_R - 2 + Math.sin(a) * 2.5;
         ctx.beginPath();
         ctx.moveTo(x - 1.5, y); ctx.lineTo(x + 1.5, y);
         ctx.moveTo(x, y - 1.5); ctx.lineTo(x, y + 1.5);
