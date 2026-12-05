@@ -141,6 +141,7 @@
       }
     }
     plats = out;
+    findRemarks(sx, sy);
     wake();
     layer.style.height = "0px";
     docH = Math.max(root.scrollHeight, innerHeight);
@@ -225,13 +226,13 @@
     heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
-    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
+    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, zone: null, nextRemark: 8, hatT: -9, hatEnd: -9, fishing: false, lookAt: null, gaze: 0, watchUntil: 0, watchNext: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
   let busy = false; // box animation in progress
 
-  function setMode(m) { s.mode = m; s.modeT = 0; s.run = false; }
+  function setMode(m) { s.mode = m; s.modeT = 0; s.run = false; s.fishing = false; }
   function say(text, dur = 0.7) { s.bubble = text; s.bubbleT = dur; }
   function stand(p) { s.plat = p; s.y = surface(p, s.x) - LEG; }
   function edgeX(p, dir) { return dir > 0 ? p.r - 6 : p.l + 6; } // seat: hips well onto the last letter
@@ -298,9 +299,15 @@
     ...CART_ARMS.map(([u]) => [(UPPER + FORE) * Math.sin(u), -SHOULDER + (UPPER + FORE) * Math.cos(u)]),
   ];
   const CART_IN = 0.3, CART_ROLL = 0.95, CART_OUT = 0.45; // arms up, turn, land
-  // Upside down his hands are on the letters; the head tucks in by however
-  // far its top would otherwise poke past them
-  const CART_TUCK = Math.max(0, HEAD_Y + HEAD_R + 0.5 + CART_PTS[2][1]); // CART_PTS[2][1]: the hand's height (negative is up)
+  // Going over, his chin tucks toward his chest: the head turns about the
+  // top of his neck. Whatever of it still reaches past his hands lifts him a
+  // little off them rather than pushing his head through the letters.
+  const cartTuck = (rot) => 0.95 * Math.sqrt(Math.max(0, -Math.cos(rot))) + 0.2 * Math.abs(Math.sin(rot));
+  function cartHead(rot, dir = s.dir) {
+    const a = cartTuck(rot), L = HEAD_Y - NECK;
+    const x = L * Math.sin(a) * dir, y = 1 - NECK - L * Math.cos(a), c = Math.cos(rot), sn = Math.sin(rot);
+    return [x * c - y * sn, x * sn + y * c];
+  }
   // Point i of the star relative to the hip, at rotation rot
   function cartPt(i, rot, dir = s.dir) {
     const [x, y] = CART_PTS[i], bx = x * dir, c = Math.cos(rot), sn = Math.sin(rot);
@@ -355,7 +362,8 @@
       const y = surface(p, s.x + px, 1) - py;
       if (y < best) { best = y; s.cartPiv = j; }
     }
-    s.y = best;
+    const [hx, hy] = cartHead(r);
+    s.y = Math.min(best, surface(p, s.x + hx, HEAD_W) - hy - HEAD_R - 0.5);
   }
 
   // ---- Climbing onto the line above, from just past the end of it ----
@@ -535,6 +543,7 @@
     const p = s.plat;
     if (p.floor) { s.dir *= -1; idle("look", rand(0.6, 1.4)); return; }
     if (s.intent === "sit") { sitAtEdge(); return; }
+    if (s.intent === "fish") { sitAtEdge(); s.fishing = true; s.timer = rand(8, 14); say("blub", 1.2); return; }
     if (chance(0.3) && tryClimbDown()) return;
     const r = Math.random();
     if (r < 0.35) sitAtEdge();
@@ -557,6 +566,160 @@
     if (ptr.sx == null) return false;
     const dx = ptr.sx + scrollX - s.x, dy = ptr.sy + scrollY - (s.y - HEAD_Y);
     return dx * dx + dy * dy < r * r;
+  }
+
+  // Now and then he watches the cursor for a few seconds, head cocked a
+  // little toward it (or toward whatever he's been told to look at)
+  const CALM = ["stand", "look", "tap", "wave", "shell", "present"];
+  function gaze(dt) {
+    let target = 0;
+    const calm = (s.mode === "idle" && CALM.includes(s.kind)) || s.mode === "walk" || (s.mode === "sit" && !s.sleep);
+    if (s.lookAt && s.t > s.lookAt.until) s.lookAt = null;
+    let tx = null, ty;
+    if (s.lookAt) { tx = s.lookAt.x; ty = s.lookAt.y; }
+    else if (calm && !reduce && ptr.sx != null && s.t - s.lastMove < 4) {
+      const px = ptr.sx + scrollX, py = ptr.sy + scrollY;
+      if (Math.hypot(px - s.x, py - (s.y - HEAD_Y)) < 260) {
+        if (s.t > s.watchUntil && s.t > s.watchNext && chance(dt * 0.5)) {
+          s.watchUntil = s.t + rand(2, 5);
+          s.watchNext = s.watchUntil + rand(3, 9);
+        }
+        if (s.t < s.watchUntil) { tx = px; ty = py; }
+      }
+    }
+    if (calm && tx != null) {
+      const dx = (tx - s.x) * s.dir, dy = ty - (s.y - HEAD_Y), d = Math.hypot(dx, dy);
+      // Toward it sideways, and a touch more when it's up high
+      if (d > 4) target = clamp((dx / d) * (0.2 + 0.1 * Math.max(0, -dy / d)), -0.26, 0.26);
+    }
+    s.gaze += (target - s.gaze) * Math.min(1, dt * 7);
+    if (Math.abs(s.gaze) < 0.004 && !target) s.gaze = 0;
+  }
+
+  // ---- Remarks about the page ----
+  // Now and then, standing on a phrase, he says something about it (and
+  // sometimes acts it out). Each remark comes at most once a visit, only by
+  // chance when he's there, and never soon after another one.
+  const REMARKS = [
+    { id: "name", find: ["Matthew Chu"], say: "that's me!", act: "wave" },
+    { id: "longyan", find: ["Longyan"], say: "is that thing watching me?", act: "eye" },
+    { id: "moonshot", find: ["Moonshot"], say: "to the moon", act: "moon" },
+    { id: "aws", find: ["AWS EC2"], say: "cloudy up here" },
+    { id: "parametrix", find: ["Parametrix"], act: "hat" },
+    { id: "tax", find: ["Tax Accounting"], say: "can you do my taxes" },
+    { id: "anthropeum", find: ["Anthropeum"], say: "600,000 players\u2026 and me" },
+    { id: "press", find: ["New York Times", "NPR", "Scientific American", "Smithsonian Magazine"], say: "we're famous!", act: "wave" },
+    { id: "bedroom", find: ["Made $80,000 selling products out of my bedroom"], say: "rent free HQ" },
+    { id: "tiktok", find: ["Grew a TikTok to 200,000+ followers and 60 million views"], say: "60 million views \u{1F440}", act: "dance" },
+    { id: "cases", find: ["8x case competition wins"], say: "next slide, please", act: "present" },
+    { id: "coins", find: ["proto-currencies"], say: "this used to buy a goat", act: "shell" },
+    { id: "detect", find: ["metal detecting"], act: "detect" },
+    { id: "fish", find: ["Walstad fish tanks"], act: "fish" },
+    { id: "magic", find: ["Magic: The Gathering"], say: "I tap two lands\u2026" },
+    { id: "swan", find: ["The Black Swan"], say: "didn't see that coming", act: "read" },
+    { id: "books", books: true, act: "read" },
+  ];
+  const said = new Set();
+  // Where each phrase is on the page (rects in page coordinates)
+  function findRemarks(sx, sy) {
+    const nodes = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode()); ) if (n.data.trim()) nodes.push(n);
+    const range = document.createRange();
+    const rectsOf = () => [...range.getClientRects()].filter((r) => r.width > 1).map((r) => ({ l: r.left + sx, r: r.right + sx, top: r.top + sy, b: r.bottom + sy }));
+    for (const rm of REMARKS) {
+      rm.rects = [];
+      if (rm.books) {
+        for (const li of document.querySelectorAll(".books[open] li")) {
+          if (!li.firstChild) continue;
+          range.selectNodeContents(li.firstChild);
+          rm.rects.push(...rectsOf());
+        }
+        continue;
+      }
+      for (const n of nodes) for (const w of rm.find) {
+        for (let i = n.data.indexOf(w); i >= 0; i = n.data.indexOf(w, i + w.length)) {
+          range.setStart(n, i);
+          range.setEnd(n, i + w.length);
+          rm.rects.push(...rectsOf());
+        }
+      }
+    }
+  }
+  // Called while he walks or stands about. Rolls the dice once each time he
+  // steps onto a phrase.
+  function remark() {
+    if (reduce || !s.plat || s.plat.floor || busy) { s.zone = null; return false; }
+    const feet = s.y + LEG;
+    // Standing on it, on a line a little above it, or just below it with it
+    // at head height (he can only stand where there's room over his head)
+    const on = (q) => s.x > q.l - 3 && s.x < q.r + 3 && feet > q.top - 48 && feet < q.b + 55;
+    const rm = REMARKS.find((r) => !said.has(r.id) && r.rects && r.rects.some(on));
+    const id = rm ? rm.id : null;
+    if (id === s.zone) return false;
+    s.zone = id;
+    if (!rm || s.t < s.nextRemark || !chance(0.35)) return false;
+    said.add(rm.id);
+    s.nextRemark = s.t + rand(25, 45);
+    doRemark(rm);
+    return true;
+  }
+  function doRemark(rm) {
+    const text = rm.say, dur = text ? Math.max(1.4, 0.7 + text.length * 0.055) : 1.2;
+    s.intent = null;
+    switch (rm.act) {
+      case "wave": idle("wave", dur); break;
+      case "dance": idle("dance", Math.max(2.5, dur)); break;
+      case "present": idle("present", Math.max(2, dur)); break;
+      case "shell": idle("shell", Math.max(2.4, dur)); break;
+      case "read": idle("read", rand(3, 4.5)); break;
+      case "eye": {
+        const r = nowEl.querySelector(".eye").getBoundingClientRect();
+        const ex = r.left + r.width / 2 + scrollX, ey = r.top + r.height / 2 + scrollY;
+        s.dir = ex >= s.x ? 1 : -1;
+        s.lookAt = { x: ex, y: ey, until: s.t + dur + 0.6 };
+        idle("look", dur + 0.6);
+        break;
+      }
+      case "moon": {
+        // As high as he can go without landing on the line above
+        const room = headroom(s.plat, s.x), H = clamp(room - 8, 18, 60), T = Math.sqrt((8 * H) / G);
+        say(text, 1.3);
+        crouchThen(() => jumpTo(s.x + s.dir * 4, s.y, T, s.plat), 0.24);
+        return;
+      }
+      case "hat":
+        // A little yellow hard hat for a while
+        s.hatT = s.t;
+        s.hatEnd = s.t + rand(10, 16);
+        idle("look", 1.2);
+        break;
+      case "detect": idle("detect", 4.6); break;
+      case "fish": {
+        // Off to the nearer end of the line to fish off it
+        const [lo, hi] = bounds(s.plat);
+        walkOn(hi - s.x < s.x - lo ? 1 : -1, Infinity);
+        s.intent = "fish";
+        break;
+      }
+      default: idle("look", dur);
+    }
+    if (text) say(text, dur);
+  }
+  // Metal detecting: beeps getting louder, then he digs up a coin
+  function detecting(dt) {
+    const k = s.modeT;
+    const beat = (at, text, d) => { if (k >= at && k - dt < at) say(text, d); };
+    beat(0.3, "beep\u2026", 0.7);
+    beat(1.4, "beep\u2026", 0.7);
+    beat(2.5, "BEEP!", 0.8);
+    if (k >= 3.2 && !s.dug) {
+      s.dug = true;
+      const x = s.x + s.dir * 14, y = s.y + LEG - 1;
+      for (let i = 0; i < 6; i++) parts.push({ kind: "dirt", x, y, vx: rand(-60, 60), vy: -rand(80, 180), life: 0.5, max: 0.5 });
+      parts.push({ kind: "coin", x, y: y - 2, vx: -s.dir * 25, vy: -260, life: 0.9, max: 0.9 });
+      say("ooh", 0.9);
+    }
+    if (k < 0.1) s.dug = false;
   }
 
   // ---- Swinging from the cursor ----
@@ -894,6 +1057,7 @@
     s.modeT += dt;
     if (s.bubble && (s.bubbleT -= dt) <= 0) s.bubble = null;
     if ((s.blinkT -= dt) < -0.13) s.blinkT = rand(2, 6);
+    gaze(dt);
     stepSpring(dt);
     stepParts(dt);
     maybeCloseLid();
@@ -940,7 +1104,9 @@
           if (s.modeT < 1.05) { if (!s.bubble) say("ah...", 1.05 - s.modeT); }
           else if (!s.sneezed) { s.sneezed = true; say("choo!", 0.6); }
         }
-        if (!["wave", "look", "teeter", "sneeze", "dance", "peek"].includes(s.kind) && notice()) return;
+        if ((s.kind === "stand" || s.kind === "look") && s.modeT > 0.3 && remark()) return;
+        if (s.kind === "detect") detecting(dt);
+        if (!["wave", "look", "teeter", "sneeze", "dance", "peek", "present", "shell", "detect"].includes(s.kind) && notice()) return;
         if (s.timer <= 0) s.kind === "teeter" ? endTeeter() : choose();
         return;
     }
@@ -1003,6 +1169,7 @@
       s.intent = "sit";
       return;
     }
+    if (s.intent === "fish") { walkOn(s.dir, Infinity); s.intent = "fish"; return; }
     s.intent = null;
     idle(chance(0.5) ? "look" : "stand", rand(0.6, 1.4));
   }
@@ -1028,6 +1195,7 @@
     // Text right above his head: drop through to the next line with room
     if (!roomy(p, s.x)) { fallFree(); s.vx = s.dir * speed; return; }
     if (!s.intent && !reduce && chance(dt * (s.run ? 0.08 : 0.025))) { setMode("stumble"); say(pick(["whoa", "oops", "!"]), 0.6); return; }
+    if (!s.intent && !s.run && remark()) return;
     if (!s.intent && notice()) return;
     if (s.timer <= 0) choose();
   }
@@ -1165,7 +1333,7 @@
 
   function stepParts(dt) {
     for (const q of parts) {
-      if (q.kind === "sweat") q.vy += 900 * dt;
+      if (q.kind === "sweat" || q.kind === "dirt" || q.kind === "coin") q.vy += 900 * dt;
       else { q.vx *= 1 - 6 * dt; q.vy *= 1 - 6 * dt; }
       q.x += q.vx * dt;
       q.y += q.vy * dt;
@@ -1237,10 +1405,10 @@
           P.dy = 0;
           P.legs = star.legs;
           P.arms = star.arms;
-          // Head lifts away from the letters: tucked in upside down, craned up
-          // when he's sideways (world "up" is (-sin, -cos) in his own frame)
-          const lift = CART_TUCK * Math.max(0, -Math.cos(s.rot)) + 4 * Math.abs(Math.sin(s.rot));
-          P.head = [-Math.sin(s.rot) * s.dir * lift, 1 - Math.cos(s.rot) * lift];
+          // Chin tucks to his chest as he goes over, so the big head stays
+          // on his neck but clear of the letters between his hands
+          P.head = [0, 1];
+          P.tuck = cartTuck(s.rot);
         } else {
           // Lands in the star, holds it a beat, then feet together
           const k = smooth(clamp(((T - CART_IN - CART_ROLL) / CART_OUT - 0.35) / 0.65, 0, 1));
@@ -1339,6 +1507,24 @@
           const b = Math.sin(t * 20);
           P.arms = [[1.25 + 0.2 * b, 1.1], [1.0 - 0.2 * b, 1.3]];
           P.head = [0.4, 0.5];
+        } else if (s.kind === "present") {
+          // Pointing up at the next slide, other hand on his hip
+          const b = Math.sin(s.modeT * 5) * Math.exp(-s.modeT);
+          P.arms = [[2.3 + 0.15 * b, 0.05], [-1.1, 1.6]];
+          P.lean = -0.05;
+          P.head = [0.5, -0.4];
+        } else if (s.kind === "shell") {
+          // Holding up a tiny shell to show you
+          const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+          P.arms = [reach(sx, sy, 9.5, -HEAD_Y + 4 + 0.6 * Math.sin(s.modeT * 3), UPPER, FORE, false), [-0.15, 0.15]];
+          P.head = [-0.4, 0];
+        } else if (s.kind === "detect") {
+          // Sweeping a metal detector over the letters ahead
+          const dug = s.modeT > 3.2, e = smooth(clamp((s.modeT - 3.2) * 3, 0, 1));
+          P.lean = 0.14 - 0.2 * e;
+          const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+          P.head = [0.6 - 0.8 * e, 0.9 - 1.4 * e];
+          P.arms = [reach(sx, sy, 7.5, -2.5, UPPER, FORE, false), dug ? [-1.6 * e, 0.4] : [-0.2, 0.25]];
         } else if (s.kind === "scratch") {
           P.head = [0.4, 0.3];
           // Hand at the side of his head, fingers going
@@ -1438,8 +1624,8 @@
         } else {
           const kick = reduce ? 0 : 0.35;
           P.legs = [[th, th - 0.1 - kick * Math.sin(t * 3)], [th, th - 0.1 - kick * Math.sin(t * 3 + Math.PI)]];
-          P.arms = [[-0.55, -0.2], [-0.75, -0.2]];
-          P.lean = -0.06;
+          P.arms = s.fishing ? [[1.0, 0.7], [0.75, 0.9]] : [[-0.55, -0.2], [-0.75, -0.2]];
+          P.lean = s.fishing ? 0.08 : -0.06;
           P.head = [0, 0.25 * Math.sin(t * 1.7)];
         }
         break;
@@ -1574,7 +1760,7 @@
   // with the browser's best smoothing.
   function drawFace(im, hx, hy) {
     const w = im.naturalWidth, h = im.naturalHeight;
-    if (!s.rot && s.mode !== "tele" && Math.abs(im.d - dpr) < 0.01) {
+    if (!s.rot && !s.gaze && s.mode !== "tele" && Math.abs(im.d - dpr) < 0.01) {
       const c = ctx.getTransform().transformPoint(new DOMPoint(hx, hy));
       const left = Math.round(c.x - w / 2), top = Math.round(c.y - h / 2);
       ctx.save();
@@ -1588,6 +1774,95 @@
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(im, hx - w / im.d / 2, hy - h / im.d / 2, w / im.d, h / im.d);
     ctx.restore();
+  }
+
+  // A little yellow hard hat: drops on, sits a while, lifts off
+  function drawHat(hx, hy) {
+    if (s.t < s.hatT || s.t > s.hatEnd + 0.45) return;
+    const on = clamp((s.t - s.hatT) / 0.3, 0, 1), off = clamp((s.t - s.hatEnd) / 0.45, 0, 1);
+    const y = hy - HEAD_R + 2.5 - 12 * (1 - on) ** 2 - 12 * off * off;
+    ctx.save();
+    ctx.globalAlpha = Math.min(on * 2, 1 - off);
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#f6c90e";
+    ctx.beginPath();
+    ctx.ellipse(hx + 0.3, y, 6.2, 5.2, 0, Math.PI, 0); // dome
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(hx + 0.3, y - 5.2); // ridge
+    ctx.lineTo(hx + 0.3, y - 1);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.roundRect(hx - 7.5, y - 0.6, 16.5, 2, 1); // brim, longer at the front
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Things in his hands, drawn in his own frame (feet at y = foot)
+  function drawProps(P, shx, shy, foot) {
+    const [u, f] = P.arms[0];
+    const hx = shx + UPPER * Math.sin(u) + FORE * Math.sin(u + f), hy = shy + UPPER * Math.cos(u) + FORE * Math.cos(u + f);
+    if (s.mode === "idle" && s.kind === "shell") {
+      // A cowrie: a pale oval with a toothy slit
+      ctx.save();
+      ctx.lineWidth = 0.8;
+      ctx.fillStyle = "#f4ead8";
+      ctx.beginPath();
+      ctx.ellipse(hx + 0.5, hy - 2.2, 2.6, 1.9, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(hx - 1.4, hy - 1.6);
+      ctx.lineTo(hx + 2.2, hy - 2.6);
+      ctx.stroke();
+      ctx.restore();
+    } else if (s.mode === "idle" && s.kind === "detect" && s.modeT < 3.25) {
+      // Shaft from his hand down to a coil skimming the letters
+      const dx = 15 + 3.5 * Math.sin(s.modeT * 3.4), dy = foot - 1.5;
+      ctx.save();
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(hx - 2, hy - 1.5);
+      ctx.lineTo(dx, dy);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#9aa3ad";
+      ctx.beginPath();
+      ctx.ellipse(dx + 0.5, dy, 3.4, 1.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (s.mode === "sit" && s.fishing) {
+      // Rod out over the edge, line down to a bobber
+      const tx = hx + 15, ty = hy - 11, by = ty + 26 + 1.2 * Math.sin(s.t * 2.3);
+      ctx.save();
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(hx - 3, hy + 2);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.lineWidth = 0.5;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + 0.4 * Math.sin(s.t * 1.3), by - 1.5);
+      ctx.stroke();
+      ctx.lineWidth = 0.8;
+      ctx.fillStyle = "#e3342a";
+      ctx.beginPath();
+      ctx.arc(tx + 0.4 * Math.sin(s.t * 1.3), by, 1.6, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.arc(tx + 0.4 * Math.sin(s.t * 1.3), by, 1.6, 0, Math.PI);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(tx + 0.4 * Math.sin(s.t * 1.3), by, 1.6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   // ---- Drawing ----
@@ -1705,14 +1980,31 @@
 
     const hx = sl * HEAD_Y + P.head[0], hy = -cl * HEAD_Y + P.head[1];
     const photo = faceImg();
+    // The head tips a little toward whatever he's watching, about the chin
+    ctx.save();
+    if (P.tuck) {
+      const nx = sl * NECK, ny = -cl * NECK;
+      ctx.translate(nx, ny);
+      ctx.rotate(P.tuck);
+      ctx.translate(-nx, -ny);
+    }
+    if (s.gaze) {
+      const cy = hy + HEAD_R * 0.8;
+      ctx.translate(hx, cy);
+      ctx.rotate(s.gaze);
+      ctx.translate(-hx, -cy);
+    }
     if (photo) drawFace(photo, hx, hy);
     else {
       ctx.beginPath();
       ctx.arc(hx, hy + 2, HEAD_R - 2, 0, Math.PI * 2);
       ctx.stroke();
     }
+    drawHat(hx, hy);
+    ctx.restore();
 
     if (gripping) arms();
+    drawProps(P, shx, shy, LEG - P.dy);
 
     const m = ctx.getTransform();
     const hs = m.transformPoint(new DOMPoint(hx, hy));
@@ -1811,7 +2103,15 @@
       const k = q.life / q.max, x = q.x - VX, y = q.y - VY;
       ctx.globalAlpha = k;
       ctx.beginPath();
-      if (q.kind === "sweat") { ctx.arc(x, y, 1.2, 0, Math.PI * 2); ctx.fill(); }
+      if (q.kind === "sweat" || q.kind === "dirt") { ctx.arc(x, y, q.kind === "dirt" ? 0.9 : 1.2, 0, Math.PI * 2); ctx.fill(); }
+      else if (q.kind === "coin") {
+        ctx.globalAlpha = Math.min(1, k * 3);
+        ctx.ellipse(x, y, 2.4 * Math.abs(Math.cos(q.life * 14)) + 0.4, 2.4, 0, 0, Math.PI * 2); // spinning
+        ctx.fillStyle = "#e6b422";
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = ink;
+      }
       else if (q.kind === "dash") {
         ctx.moveTo(x, y);
         ctx.lineTo(x - q.dir * 8 * k, y);
