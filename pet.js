@@ -611,7 +611,7 @@
     { id: "press", find: ["New York Times", "NPR", "Scientific American", "Smithsonian Magazine"], say: "we're famous!", act: "wave" },
     { id: "bedroom", find: ["Made $80,000 selling products out of my bedroom"], say: "rent free HQ" },
     { id: "tiktok", find: ["Grew a TikTok to 200,000+ followers and 60 million views"], say: "60 million views \u{1F440}", act: "dance" },
-    { id: "cases", find: ["8x case competition wins"], say: "next slide, please", act: "present" },
+    { id: "cases", find: ["case competition wins"], say: "next slide, please", act: "present" },
     { id: "coins", find: ["proto-currencies"], say: "this used to buy a goat", act: "shell" },
     { id: "detect", find: ["metal detecting"], act: "detect" },
     { id: "fish", find: ["Walstad fish tanks"], act: "fish" },
