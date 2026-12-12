@@ -610,7 +610,7 @@
     { id: "anthropeum", find: ["Anthropeum"], say: "600k players\u2026 and me" },
     { id: "press", find: ["New York Times", "NPR", "Scientific American", "Smithsonian Magazine"], say: "we're famous!", act: "wave" },
     { id: "bedroom", find: ["my bedroom"], say: "rent free HQ" },
-    { id: "tiktok", find: ["Grew a TikTok"], say: "60 million views \u{1F440}", act: "dance" },
+    { id: "tiktok", find: ["Grew a TikTok"], say: "60M views \u{1F440}", act: "dance" },
     { id: "cases", find: ["case competition wins"], say: "next slide, please", act: "present" },
     { id: "coins", find: ["proto-currencies"], say: "this used to buy a goat", act: "shell" },
     { id: "detect", find: ["metal detecting"], act: "detect" },
