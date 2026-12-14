@@ -227,12 +227,17 @@
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
     run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, zone: null, nextRemark: 8, hatT: -9, hatEnd: -9, fishing: false, lookAt: null, gaze: 0, watchUntil: 0, watchNext: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
+    energy: 0.8, lastBored: 0, braceAt: -99, pointAt: null, lastPoint: -99, hoverT: 0, lastPet: -99, lastStartle: -99, gt: null, blend: null, lastP: null, lastPT: -9,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
   let busy = false; // box animation in progress
 
-  function setMode(m) { s.mode = m; s.modeT = 0; s.run = false; s.fishing = false; }
+  function setMode(m) {
+    // Remember the pose he's in, to ease out of it
+    s.blend = s.lastP && s.t - s.lastPT < 0.1 ? s.lastP : null;
+    s.mode = m; s.modeT = 0; s.run = false; s.fishing = false;
+  }
   function say(text, dur = 0.7) { s.bubble = text; s.bubbleT = dur; }
   function stand(p) { s.plat = p; s.y = surface(p, s.x) - LEG; }
   function edgeX(p, dir) { return dir > 0 ? p.r - 6 : p.l + 6; } // seat: hips well onto the last letter
@@ -264,22 +269,41 @@
     // At the bottom of the page he potters about for a while before heading for the mortar
     if (fl && (reduce || s.t > s.mortarAt)) { toMortar(); return; }
     if (reduce) { idle("stand", Infinity); return; }
-    if (chance(fl ? 0.3 : 0.16) && tryClimb()) return;
-    if (chance(0.08) && tryJumpUp()) return;
-    if (chance(0.09) && tryCartwheel()) return;
+    const e = s.energy, pep = 0.4 + 0.9 * e; // tired: fewer stunts; wired: more
+    // Nobody's moved the mouse in a while: he tries to get your attention
+    if (s.t - s.lastMove > 30 && s.t - s.lastBored > 40 && chance(0.5)) {
+      s.lastBored = s.t;
+      idle("wave", 2);
+      say(pick(["hello?", "anyone there?", "psst", "helloooo"]), 1.4);
+      return;
+    }
+    // Worn out: yawn, then off to the end of the line for a sit
+    if (e < 0.3 && !fl && chance(0.5)) {
+      if (chance(0.5)) { idle("yawn", 2.2); say(pick(["*yawn*", "yaaawn", "so sleepy"]), 1.3); return; }
+      const [lo, hi] = bounds(s.plat);
+      walkOn(hi - s.x < s.x - lo ? 1 : -1, Infinity);
+      s.intent = "sit";
+      return;
+    }
+    if (chance((fl ? 0.3 : 0.16) * pep) && tryClimb()) return;
+    if (chance(0.08 * pep) && tryJumpUp()) return;
+    if (chance(0.09 * pep) && tryCartwheel()) return;
     if (s.mode === "walk" || chance(0.35)) {
       const kinds = ["stand", "stand", "look", "look", "stretch", "scratch", "dance", "tap", "sneeze"];
+      if (e > 0.8) kinds.push("dance", "tap");
+      if (e < 0.45) kinds.push("yawn", "stand");
       if (!fl) kinds.push("read", "read");
       const kind = pick(kinds);
-      idle(kind, { read: rand(2.5, 4), dance: rand(2, 3.5), tap: rand(1.5, 3), sneeze: 1.6 }[kind]);
+      idle(kind, { read: rand(2.5, 4), dance: rand(2, 3.5), tap: rand(1.5, 3), sneeze: 1.6, yawn: 2.2 }[kind]);
       if (kind === "dance") say("\u266A", 1.2);
+      if (kind === "yawn") say("*yawn*", 1.2);
       if (kind === "read") say(pick(["hmm", "ooh", "huh"]), 0.9);
       s.sneezed = false;
       return;
     }
     const dir = chance(0.4) ? -s.dir : s.dir;
     const [lo, hi] = bounds(s.plat);
-    if (chance(fl ? 0.3 : 0.18) && hi - lo > 140) { run(dir); return; }
+    if (chance((fl ? 0.3 : 0.18) * pep) && hi - lo > 140) { run(dir); return; }
     walkOn(dir);
   }
 
@@ -568,9 +592,91 @@
     return dx * dx + dy * dy < r * r;
   }
 
+  // ---- Mood ----
+  // Energy runs down with running, cartwheels and climbing and comes back
+  // sitting and sleeping. Tired, he walks slower, slouches, yawns and looks
+  // for somewhere to sit; full of beans, he runs and dances more.
+  function mood(dt) {
+    const m = s.mode, rate =
+      m === "walk" ? (s.run ? -0.06 : -0.007) :
+      m === "cartwheel" || m === "climb" ? -0.09 :
+      m === "sit" ? (s.sleep ? 0.07 : 0.03) :
+      m === "boxed" ? 0.05 :
+      m === "idle" ? 0.006 : 0;
+    s.energy = clamp(s.energy + rate * dt, 0, 1);
+  }
+
+  // ---- Reacting to you ----
+  // Scrolling hard shakes his world; clicking near him startles him; a link
+  // you're hovering nearby gets pointed at; resting the cursor on him is a pet.
+  const calmNow = () => s.plat && !busy && !s.intent && !s.rot &&
+    ((s.mode === "idle" && ["stand", "look", "tap", "stretch", "scratch", "read", "yawn"].includes(s.kind)) || (s.mode === "walk" && !s.run));
+  let scrollV = 0, lastScrollY = scrollY, lastScrollT = performance.now(), clickAt = null;
+  function hearts(n) {
+    for (let i = 0; i < n; i++) parts.push({ kind: "heart", x: s.x + rand(-6, 6), y: s.y - HEAD_Y - 10, vx: rand(-12, 12), vy: -rand(30, 45), life: 1.1, max: 1.1 });
+  }
+  function react() {
+    if (reduce || !s.plat) return false;
+    // Petted while sitting (or even asleep): he stays put and enjoys it
+    if (s.mode === "sit" && s.hoverT > 0.8 && s.t - s.lastPet > 6) {
+      s.lastPet = s.t;
+      hearts(s.sleep ? 1 : 2);
+      if (!s.sleep) say(pick(["hehe", "\u2665", ":)"]), 1.1);
+      return false;
+    }
+    if (s.mode === "sit" && s.sleep) return false;
+    // Scroll: decays quickly so only a real fling counts
+    scrollV *= 0.85;
+    if (Math.abs(scrollV) > 2600 && s.t - s.braceAt > 8 && (calmNow() || s.mode === "sit")) {
+      s.braceAt = s.t;
+      if (s.mode === "sit") { say(pick(["whoa", "hey!"]), 0.8); return false; }
+      idle("brace", 1.1);
+      say(pick(["whoa!", "earthquake!", "easy!!", "slow down"]), 1);
+      return true;
+    }
+    // Click somewhere near him: look at it, and jump if it was right next to him
+    if (clickAt) {
+      const c = clickAt; clickAt = null;
+      const d = Math.hypot(c.x - s.x, c.y - (s.y - 10));
+      if (d < 320 && s.mode !== "sit") s.lookAt = { x: c.x, y: c.y, until: s.t + 1.4 };
+      if (d < 55 && calmNow() && s.t - s.lastStartle > 5 && roomy(s.plat, s.x)) {
+        s.lastStartle = s.t;
+        s.dir = c.x >= s.x ? 1 : -1;
+        say("!", 0.6);
+        crouchThen(() => jumpTo(s.x - s.dir * 6, s.y, 0.32, s.plat), 0.07);
+        return true;
+      }
+    }
+    // Resting the cursor on him
+    if (s.hoverT > 0.8 && s.t - s.lastPet > 10 && (calmNow() || (s.mode === "idle" && s.kind === "wave"))) {
+      s.lastPet = s.t;
+      idle("pet", 2.2);
+      say(pick(["hehe", "\u2665", ":)", "that tickles"]), 1.2);
+      hearts(2);
+      return true;
+    }
+    // A link you're hovering, not far off: point at it
+    const a = ptr.link;
+    if (a && calmNow() && s.t - s.lastPoint > 18 && s.t - s.lastMove < 0.5) {
+      const r = a.getBoundingClientRect(), lx = r.left + r.width / 2 + scrollX, ly = r.top + r.height / 2 + scrollY;
+      const dx = lx - s.x, dy = ly - (s.y - SHOULDER);
+      if (Math.abs(dx) > 30 && Math.abs(dx) < 260 && Math.abs(dy) < 140) {
+        s.lastPoint = s.t;
+        if (!chance(0.55)) return false;
+        s.dir = dx > 0 ? 1 : -1;
+        s.pointAt = { x: lx, y: ly };
+        s.lookAt = { x: lx, y: ly, until: s.t + 1.8 };
+        idle("point", 1.8);
+        if (chance(0.6)) say(pick(["ooh", "click it!", "that one", "go on"]), 1.1);
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Now and then he watches the cursor for a few seconds, head cocked a
   // little toward it (or toward whatever he's been told to look at)
-  const CALM = ["stand", "look", "tap", "wave", "shell", "present"];
+  const CALM = ["stand", "look", "tap", "wave", "shell", "present", "point", "pet", "yawn"];
   function gaze(dt) {
     let target = 0;
     const calm = (s.mode === "idle" && CALM.includes(s.kind)) || s.mode === "walk" || (s.mode === "sit" && !s.sleep);
@@ -1054,6 +1160,10 @@
 
   // ---- Simulation ----
   function step(dt) {
+    act(dt);
+    gaitStep(dt);
+  }
+  function act(dt) {
     s.t += dt;
     s.modeT += dt;
     if (s.bubble && (s.bubbleT -= dt) <= 0) s.bubble = null;
@@ -1065,6 +1175,9 @@
     stepMortar(dt);
     if (s.mortarT > 0) s.mortarT -= dt;
     if (s.follow) followCam(dt);
+    mood(dt);
+    s.hoverT = hovering && dragging == null ? s.hoverT + dt : 0;
+    if (react()) return;
 
     switch (s.mode) {
       case "boxed": return;
@@ -1107,7 +1220,7 @@
         }
         if ((s.kind === "stand" || s.kind === "look") && s.modeT > 0.3 && remark()) return;
         if (s.kind === "detect") detecting(dt);
-        if (!["wave", "look", "teeter", "sneeze", "dance", "peek", "present", "shell", "detect"].includes(s.kind) && notice()) return;
+        if (!["wave", "look", "teeter", "sneeze", "dance", "peek", "present", "shell", "detect", "point", "pet", "brace", "yawn"].includes(s.kind) && notice()) return;
         if (s.timer <= 0) s.kind === "teeter" ? endTeeter() : choose();
         return;
     }
@@ -1177,7 +1290,7 @@
 
   function walk(dt) {
     const p = s.plat;
-    const speed = s.intent === "mortar" ? WALK * 1.8 : s.run ? RUN : WALK; // jogs to the mortar
+    const speed = gaitSpeed(); // jogs to the mortar; slower when tired
     s.x += s.dir * speed * dt;
     s.p += (Math.PI * speed * dt) / (s.run ? 20 : 12);
     s.timer -= dt;
@@ -1204,7 +1317,7 @@
   function sit(dt) {
     s.timer -= dt;
     const quiet = s.t - s.lastMove;
-    if (!s.sleep && !reduce && s.modeT > 12 && quiet > 8) s.sleep = true;
+    if (!s.sleep && !reduce && s.modeT > (s.energy < 0.3 ? 4 : 12) && quiet > 8) s.sleep = true;
     if (s.sleep) {
       if (quiet < 0.2 && cursorNear(150)) { s.sleep = false; s.modeT = 0; say("!", 0.6); }
       return;
@@ -1335,6 +1448,7 @@
   function stepParts(dt) {
     for (const q of parts) {
       if (q.kind === "sweat" || q.kind === "dirt" || q.kind === "coin") q.vy += 900 * dt;
+      else if (q.kind === "heart") { q.vx *= 1 - 2 * dt; q.x += Math.sin(q.life * 9) * 6 * dt; } // drifts up, swaying
       else { q.vx *= 1 - 6 * dt; q.vy *= 1 - 6 * dt; }
       q.x += q.vx * dt;
       q.y += q.vy * dt;
@@ -1526,6 +1640,34 @@
           const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
           P.head = [0.6 - 0.8 * e, 0.9 - 1.4 * e];
           P.arms = [reach(sx, sy, 7.5, -2.5, UPPER, FORE, false), dug ? [-1.6 * e, 0.4] : [-0.2, 0.25]];
+        } else if (s.kind === "yawn") {
+          // A big stretch-yawn: head back, one arm up, then sags
+          const e = Math.sin(Math.PI * clamp(s.modeT / 1.8, 0, 1));
+          P.arms = [[0.3 + 2.1 * e, 0.4 - 0.3 * e], [-0.2 - 0.5 * e, 0.6]];
+          P.head = [-0.7 * e, -0.6 * e];
+          P.lean = 0.02 - 0.12 * e;
+        } else if (s.kind === "brace") {
+          // Knees bent, arms out wide, wobbling
+          const w = Math.sin(t * 18) * Math.exp(-s.modeT * 2.5);
+          P.legs = [[0.55, 1.0], [-0.35, 0.9]];
+          P.arms = [[1.5 + 0.4 * w, 0.3], [-1.5 + 0.4 * w, -0.3]];
+          P.lean = -0.05 + 0.18 * w;
+          P.head = [0.5 * w, 0.6];
+        } else if (s.kind === "point") {
+          // Arm straight out at the link
+          const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+          const q = s.pointAt || { x: s.x + s.dir * 50, y: s.y - 20 };
+          const dx = (q.x - s.x) * s.dir - sx, dy = q.y - (s.y + P.dy) - sy;
+          const e = smooth(clamp(s.modeT / 0.25, 0, 1));
+          P.arms = [[Math.atan2(dx, dy) * e + 0.12 * (1 - e), 0.05], [-0.15, 0.2]];
+          P.lean = 0.06;
+          P.head = [0.4, -0.2];
+        } else if (s.kind === "pet") {
+          // Shoulders up, leaning into it, a happy little sway
+          const w = Math.sin(s.modeT * 6);
+          P.arms = [[0.25, 1.2], [-0.05, 1.2]];
+          P.lean = -0.08 + 0.05 * w;
+          P.head = [0.6 * w, 0.9];
         } else if (s.kind === "scratch") {
           P.head = [0.4, 0.3];
           // Hand at the side of his head, fingers going
@@ -1632,6 +1774,12 @@
         break;
       }
     }
+    // Tired: shoulders forward, head hangs a little
+    const slump = clamp((0.4 - s.energy) / 0.4, 0, 1);
+    if (slump && (s.mode === "walk" || (s.mode === "idle" && ["stand", "look", "tap"].includes(s.kind)))) {
+      P.lean += 0.1 * slump;
+      P.head = [P.head[0] + 0.5 * slump, P.head[1] + 0.9 * slump];
+    }
     if (P.ground) {
       // Lowest of feet, knees and hands touches the ground
       let low = 0;
@@ -1642,9 +1790,11 @@
       const shy = -Math.cos(P.lean) * SHOULDER;
       for (const [u, f] of P.arms) low = Math.max(low, shy + UPPER * Math.cos(u) + FORE * Math.cos(u + f));
       P.dy = LEG - low;
-      footIK(P, low);
-      headClear(P);
+      if (gaitPose(P)) s.ikG = null;
+      else footIK(P, low);
     }
+    blendPose(P);
+    if (P.ground) headClear(P);
     return P;
   }
 
@@ -1722,6 +1872,159 @@
       const [a, f] = reach(0, 0, fx, ty, THIGH, SHIN, false);
       P.legs[i] = [a, -f];
     });
+  }
+
+  // ---- Gait: feet that stay put on the letters ----
+  // Walking, each foot plants on a letter and stays exactly there while the
+  // body passes over it, then lifts, arcs over the letters and comes down a
+  // stride ahead. The hips ride as high as the planted feet allow, so they
+  // dip as the legs spread and rise as he passes over a foot, and climb over
+  // capitals and ascenders on their own. Standing after a walk, both feet
+  // stay where they landed.
+  const GAIT = {
+    walk: { len: 24, duty: 0.6, lift: 2.6, reach: 0.965 },
+    run: { len: 44, duty: 0.38, lift: 4.5, reach: 0.9 },
+  };
+  const PLANTED = ["stand", "look", "wave", "scratch", "shell", "present", "read", "sneeze", "peek", "point", "yawn", "pet"];
+  const gaitOn = () => s.plat && !s.rot && (s.mode === "walk" || (s.mode === "idle" && PLANTED.includes(s.kind)));
+  // A spot for a foot near x: on a letter rather than in the gap between
+  // words, and not much lower than where the other foot is
+  function footing(p, x, ref) {
+    if (p.floor) return [x, p.y];
+    let best = null;
+    for (const g of p.segs) {
+      if (g.r < x - 6 || g.l > x + 6) continue;
+      const cx = g.r - g.l < 1.6 ? (g.l + g.r) / 2 : clamp(x, g.l + 0.8, g.r - 0.8);
+      const cost = Math.abs(cx - x) + (ref == null ? 0 : Math.max(0, g.top - ref - 3) * 1.5);
+      if (!best || cost < best[1]) best = [cx, cost];
+    }
+    const fx = best ? best[0] : x;
+    return [fx, surface(p, fx, 1)];
+  }
+  function gaitSpeed() { return (s.intent === "mortar" ? WALK * 1.8 : s.run ? RUN : WALK) * (0.72 + 0.4 * s.energy); }
+  function gaitStart() {
+    const P = s.lastP && s.t - s.lastPT < 0.2 ? s.lastP : null;
+    const feet = [0, 1].map((i) => {
+      let x = s.x + s.dir * (i ? -1.2 : 1.2);
+      if (P && P.ground !== false) {
+        const [th, b] = P.legs[i];
+        x = s.x + s.dir * (THIGH * Math.sin(th) + SHIN * Math.sin(th - b));
+      }
+      return { x, y: surface(s.plat, x, 1), up: false };
+    });
+    s.gt = { feet, ph: 0, dir: s.dir, plat: s.plat, walking: false, hy: s.y + (P ? P.dy : 0), hv: 0 };
+  }
+  function liftFoot(f, ph, len, duty, ref) {
+    // Lands as this foot's phase comes round to 0, half a stance ahead of the hips
+    const tx = s.x + s.dir * ((1 - ph) * len + (duty * len) / 2);
+    const [x, y] = footing(s.plat, clamp(tx, s.plat.l + 1, s.plat.r - 1), ref);
+    Object.assign(f, { up: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: ph, k: 0 });
+  }
+  function gaitStep(dt) {
+    if (!gaitOn()) { s.gt = null; return; }
+    if (!s.gt || s.gt.plat !== s.plat) gaitStart();
+    const g = s.gt, p = s.plat, walking = s.mode === "walk";
+    const cfg = s.run ? GAIT.run : GAIT.walk, speed = gaitSpeed();
+    const len = cfg.len * Math.sqrt(speed / (s.run ? RUN : WALK)), duty = cfg.duty;
+    if (walking) {
+      if (!g.walking || g.dir !== s.dir) {
+        // First step: the foot further back swings through to land ahead,
+        // while the other one takes his weight from under the hips
+        g.walking = true;
+        g.dir = s.dir;
+        const back = (g.feet[0].x - g.feet[1].x) * s.dir < 0 ? 0 : 1;
+        g.ph = (0.8 - back * 0.5 + 1) % 1;
+        g.feet.forEach((f) => { f.up = false; });
+        liftFoot(g.feet[back], 0.8, len, duty, g.feet[1 - back].y);
+      }
+      const prev = g.ph;
+      g.ph = (g.ph + (speed * dt) / len) % 1;
+      g.feet.forEach((f, i) => {
+        const a = (prev + i * 0.5) % 1, b = (g.ph + i * 0.5) % 1;
+        const other = g.feet[1 - i];
+        if (f.up) {
+          if (b < a) { Object.assign(f, { up: false, x: f.tx, y: f.ty }); return; } // came round: down
+          f.k = clamp((b - f.s0) / (1 - f.s0), 0, 1);
+        } else if (a < duty && b >= duty) liftFoot(f, b, len, duty, other.y);
+      });
+    } else {
+      // Stopped: a foot still in the air comes down beside the other one
+      g.walking = false;
+      g.feet.forEach((f, i) => {
+        if (!f.up) return;
+        if (!f.settle) {
+          const o = g.feet[1 - i], side = Math.sign((f.x - o.x) * s.dir) || -1;
+          const [x, y] = footing(p, clamp(s.x + s.dir * side * 2, p.l + 1, p.r - 1), o.y);
+          Object.assign(f, { settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0 });
+        }
+        f.k = Math.min(1, f.k + dt / 0.16);
+        if (f.k >= 1) Object.assign(f, { up: false, settle: false, x: f.tx, y: f.ty });
+      });
+    }
+    // Swinging feet: an arc that always clears the letters under it
+    for (const f of g.feet) {
+      if (!f.up) continue;
+      const e = smooth(f.k);
+      f.x = f.fx + (f.tx - f.fx) * e;
+      f.y = Math.min(f.fy + (f.ty - f.fy) * e - (f.settle ? 1.5 : cfg.lift) * Math.sin(Math.PI * f.k), surface(p, f.x, 1) - 0.8);
+    }
+    // Hips: as high as the planted feet let them, on a spring so they glide,
+    // but never so high that a planted foot leaves the letter
+    const R = LEG * (walking ? cfg.reach : 0.985), Rmax = LEG * 0.997;
+    let want = -Infinity, need = -Infinity;
+    for (const f of g.feet) {
+      if (f.up) {
+        // Settling toward where a swinging foot will land, before it lands
+        if (f.k > 0.45) {
+          const dx = f.settle ? f.tx - s.x : ((duty * len) / 2) * s.dir;
+          want = Math.max(want, f.ty - Math.sqrt(Math.max(0, R * R - dx * dx)));
+        }
+        continue;
+      }
+      const dx = f.x - s.x;
+      want = Math.max(want, f.y - Math.sqrt(Math.max(0, R * R - dx * dx)));
+      need = Math.max(need, f.y - Math.sqrt(Math.max(0, Rmax * Rmax - dx * dx)));
+    }
+    if (want === -Infinity) want = g.hy - (s.run ? 1.2 : 0); // both feet up mid-stride
+    const W = 32;
+    for (let n = Math.ceil(dt * 120), h = dt / Math.max(1, n); n-- > 0; ) {
+      g.hv += (W * W * (want - g.hy) - 2 * W * g.hv) * h;
+      g.hy += g.hv * h;
+    }
+    if (g.hy < need) { g.hy = need; g.hv = Math.max(0, g.hv); }
+  }
+  // Legs (and walking arms) from the gait, in his hip frame
+  function gaitPose(P) {
+    const g = s.gt;
+    if (!g || !gaitOn() || g.plat !== s.plat) return false;
+    P.dy = g.hy - s.y;
+    const lx = g.feet.map((f) => (f.x - s.x) * s.dir);
+    g.feet.forEach((f, i) => {
+      const [a, b] = reach(0, 0, lx[i], f.y - g.hy, THIGH, SHIN, false);
+      P.legs[i] = [a, -b];
+    });
+    if (s.mode === "walk") {
+      // Each arm swings with the opposite leg
+      const sw = (i) => clamp(lx[1 - i] / LEG, -1, 1);
+      P.arms = s.run
+        ? [[sw(0) * 1.3, 1.5], [sw(1) * 1.3, 1.5]]
+        : [[sw(0) * 0.85, 0.3 + 0.15 * Math.max(0, sw(0))], [sw(1) * 0.85, 0.3 + 0.15 * Math.max(0, sw(1))]];
+    }
+    return true;
+  }
+
+  // ---- Easing between poses ----
+  // A new mode starts from the pose he was just in rather than snapping
+  const BLEND = 0.14;
+  function blendPose(P) {
+    const B = s.blend;
+    if (!B || s.modeT >= BLEND || s.rot || ["tele", "boxed", "spring", "cartwheel"].includes(s.mode)) return;
+    const k = smooth(s.modeT / BLEND);
+    P.legs = mix(B.legs, P.legs, k);
+    P.arms = mix(B.arms, P.arms, k);
+    P.lean = B.lean + (P.lean - B.lean) * k;
+    P.head = [B.head[0] + (P.head[0] - B.head[0]) * k, B.head[1] + (P.head[1] - B.head[1]) * k];
+    P.dy = B.dy + (P.dy - B.dy) * k;
   }
 
   // ---- Face photos ----
@@ -1911,6 +2214,8 @@
 
   function drawGuy() {
     const P = pose();
+    s.lastP = P;
+    s.lastPT = s.t;
     const ox = s.x - VX, oy = s.y - VY + P.dy;
 
     ctx.save();
@@ -2118,6 +2423,14 @@
         ctx.lineTo(x - q.dir * 8 * k, y);
         ctx.stroke();
       }
+      else if (q.kind === "heart") {
+        ctx.globalAlpha = Math.min(1, k * 2);
+        ctx.font = "600 9px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#e0245e";
+        ctx.fillText("\u2665", x, y);
+        ctx.fillStyle = ink;
+      }
       else if (q.kind === "spark") {
         const r = 1 + 1.6 * k;
         ctx.moveTo(x - r, y); ctx.lineTo(x + r, y);
@@ -2164,7 +2477,14 @@
 
   // ---- Layout tracking ----
   addEventListener("resize", () => { resize(); measure(); });
-  addEventListener("scroll", wake, { passive: true }); // redraw at the new scroll position
+  addEventListener("scroll", () => {
+    // How fast the page is being flung, for his balance
+    const now = performance.now(), dt = Math.max(8, now - lastScrollT) / 1000;
+    scrollV = scrollV * 0.5 + ((scrollY - lastScrollY) / dt) * 0.5;
+    lastScrollY = scrollY;
+    lastScrollT = now;
+    wake();
+  }, { passive: true }); // redraw at the new scroll position
   new ResizeObserver(() => measure()).observe(document.body);
   if (document.fonts) document.fonts.ready.then(measure);
 
@@ -2240,7 +2560,7 @@
       const { vx, vy } = pointerVelocity();
       s.vx = clamp(vx, -2500, 2500);
       s.vy = clamp(vy, -2500, 2500);
-      if (Math.hypot(vx, vy) > 1200) say("wheee", 0.8);
+      if (Math.hypot(vx, vy) > 1200) { say("wheee", 0.8); s.energy = Math.min(1, s.energy + 0.35); }
       else if (s.limp) say("finally", 0.9);
     }
     dragging = null;
@@ -2250,6 +2570,7 @@
   }
 
   addEventListener("pointerdown", (e) => {
+    if (e.button === 0 && !hit(e.clientX, e.clientY) && s.mode !== "boxed") { clickAt = { x: e.clientX + scrollX, y: e.clientY + scrollY }; wake(); }
     if (e.pointerType === "touch" || e.button !== 0 || !hit(e.clientX, e.clientY)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -2264,6 +2585,7 @@
     track(e.clientX, e.clientY);
     const h = hit(e.clientX, e.clientY);
     if (h !== hovering) { hovering = h; setCursor(h ? "grab" : ""); }
+    ptr.link = e.target.closest && e.target.closest("main a, .now a, .links a");
   }, true);
 
   const end = (e) => { if (dragging === e.pointerId) release(); };
