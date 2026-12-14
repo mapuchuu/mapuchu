@@ -66,18 +66,50 @@
 
   // ---- Ground: the real top of every letter, in document coordinates ----
   // The browser only gives a box per line, whose top sits above the letters.
-  // Canvas text metrics give each glyph's ink height above the baseline.
-  const mctx = document.createElement("canvas").getContext("2d");
+  // Each glyph is drawn once off screen and scanned column by column for the
+  // top of its ink, so an "h" is tall only over its stem and x-height over its
+  // shoulder, a "T" is tall across its bar, and so on: the ground follows the
+  // real outline of the letters, not their bounding boxes.
+  const mcv = document.createElement("canvas");
+  const mctx = mcv.getContext("2d", { willReadFrequently: true });
   const glyphCache = new Map();
+  const GS = 4; // scan at 4x for sub-pixel tops
   function glyph(font, ch) {
     const key = font + "\u0000" + ch;
     let v = glyphCache.get(key);
-    if (!v) {
+    if (v) return v;
+    mctx.font = font;
+    const m = mctx.measureText(ch);
+    const asc = m.actualBoundingBoxAscent, pad = 3;
+    const w = Math.ceil(m.width + Math.max(0, m.actualBoundingBoxRight - m.width)) + pad * 2;
+    const h = Math.ceil(asc + Math.max(0, m.actualBoundingBoxDescent)) + pad * 2;
+    let runs = null;
+    if (w > 0 && h > 0 && w < 200 && h < 200) {
+      mcv.width = w * GS;
+      mcv.height = h * GS;
+      mctx.setTransform(GS, 0, 0, GS, 0, 0);
       mctx.font = font;
-      const m = mctx.measureText(ch);
-      v = [m.actualBoundingBoxAscent, m.fontBoundingBoxAscent];
-      glyphCache.set(key, v);
+      mctx.textBaseline = "alphabetic";
+      mctx.fillText(ch, pad, pad + asc);
+      const d = mctx.getImageData(0, 0, mcv.width, mcv.height).data, W4 = mcv.width;
+      runs = [];
+      for (let c = 0; c < w; c++) {
+        // First row (from the top) with solid ink anywhere in this pixel column
+        let top = -1;
+        for (let y = 0; y < mcv.height && top < 0; y++) {
+          for (let k = 0; k < GS; k++) if (d[(y * W4 + c * GS + k) * 4 + 3] > 110) { top = y; break; }
+        }
+        if (top < 0) continue;
+        const ht = pad + asc - top / GS, x = c - pad; // height above the baseline, x from the glyph's origin
+        const last = runs[runs.length - 1];
+        // Columns of about the same height make one run
+        if (last && last[1] === x && Math.abs(last[2] - ht) < 0.8) { last[1] = x + 1; last[2] = Math.max(last[2], ht); }
+        else runs.push([x, x + 1, ht]);
+      }
+      if (!runs.length) runs = null;
     }
+    v = [asc, m.fontBoundingBoxAscent, runs];
+    glyphCache.set(key, v);
     return v;
   }
 
@@ -112,9 +144,14 @@
             range.setEnd(n, i + len);
             const q = range.getClientRects()[0];
             if (q && q.width > 0.5) {
-              const [asc, fontAsc] = glyph(font, ch);
-              const base = q.top + fontAsc;
-              lineAt(base).segs.push({ l: q.left + sx, r: q.right + sx, top: base - asc + sy });
+              const [asc, fontAsc, runs] = glyph(font, ch);
+              const base = q.top + fontAsc, L = lineAt(base);
+              if (!runs) L.segs.push({ l: q.left + sx, r: q.right + sx, top: base - asc + sy });
+              // The letter's outline, a run at a time, kept inside its box
+              else for (const [a, b, ht] of runs) {
+                const l = Math.max(q.left, q.left + a), r = Math.min(q.right, q.left + b);
+                if (r - l > 0.2) L.segs.push({ l: l + sx, r: r + sx, top: base - ht + sy });
+              }
             }
           }
           i += len;
@@ -130,7 +167,10 @@
       for (const L of lines) {
         if (!L.segs.length) continue;
         L.segs.sort((a, b) => a.l - b.l);
+        // The line's usual letter height (x-height, mostly): where his feet prefer to go
+        const tops = L.segs.map((g) => g.top).sort((a, b) => a - b);
         out.push({
+          xh: tops[Math.floor(tops.length * 0.6)],
           el,
           l: L.segs[0].l,
           r: Math.max(...L.segs.map((g) => g.r)),
@@ -1882,21 +1922,32 @@
   // capitals and ascenders on their own. Standing after a walk, both feet
   // stay where they landed.
   const GAIT = {
-    walk: { len: 24, duty: 0.6, lift: 2.6, reach: 0.965 },
-    run: { len: 44, duty: 0.38, lift: 4.5, reach: 0.9 },
+    // Short steps for his short legs, so he walks tall rather than in a crouch
+    // slack: how far a planted leg's tip may sit above the letter (a heel
+    // lifting). The 2px round-capped line still meets the letter, and a leg
+    // that straight reads as walking tall; without it, the hips riding even
+    // half a pixel low shows as a deeply bent knee on legs this short.
+    walk: { len: 17, duty: 0.62, lift: 2.2, reach: 0.998, slack: 0.6 },
+    run: { len: 34, duty: 0.4, lift: 4, reach: 0.975, slack: 0.8 },
   };
   const PLANTED = ["stand", "look", "wave", "scratch", "shell", "present", "read", "sneeze", "peek", "point", "yawn", "pet"];
   const gaitOn = () => s.plat && !s.rot && (s.mode === "walk" || (s.mode === "idle" && PLANTED.includes(s.kind)));
   // A spot for a foot near x: on a letter rather than in the gap between
-  // words, and not much lower than where the other foot is
-  function footing(p, x, ref) {
+  // words, and at the line's usual letter height rather than on top of an
+  // ascender or capital. His legs are short, so even a 3px step bends a knee
+  // a long way; with both feet at one height he walks tall.
+  function footing(p, x, ref, match) {
     if (p.floor) return [x, p.y];
     let best = null;
+    // Walking: the line's usual height. Settling: level with the other foot.
+    const lvl = match && ref != null ? ref : p.xh ?? ref, reachX = match ? 7 : 4; // walking: stay near the stride
     for (const g of p.segs) {
-      if (g.r < x - 6 || g.l > x + 6) continue;
-      const cx = g.r - g.l < 1.6 ? (g.l + g.r) / 2 : clamp(x, g.l + 0.8, g.r - 0.8);
-      const cost = Math.abs(cx - x) + (ref == null ? 0 : Math.max(0, g.top - ref - 3) * 1.5);
-      if (!best || cost < best[1]) best = [cx, cost];
+      if (g.r < x - reachX || g.l > x + reachX) continue;
+      // Where it's nearest, or the middle of the letter (clear of a taller neighbour)
+      for (const cx of g.r - g.l < 1.6 ? [(g.l + g.r) / 2] : [clamp(x, g.l + 0.8, g.r - 0.8), (g.l + g.r) / 2]) {
+        const cost = Math.abs(cx - x) + (lvl == null ? 0 : Math.abs(surface(p, cx, 1) - lvl) * 2.5);
+        if (!best || cost < best[1]) best = [cx, cost];
+      }
     }
     const fx = best ? best[0] : x;
     return [fx, surface(p, fx, 1)];
@@ -1948,13 +1999,28 @@
         } else if (a < duty && b >= duty) liftFoot(f, b, len, duty, other.y);
       });
     } else {
-      // Stopped: a foot still in the air comes down beside the other one
+      // Stopped: a foot still in the air comes down beside the other one,
+      // then a foot left out wide shuffles in under him, so he stands up
+      // straight instead of on bent knees
+      if (g.walking) { g.restT = 0; g.shuffles = 0; }
       g.walking = false;
+      g.restT = (g.restT || 0) + dt;
+      if (g.restT > 0.12 && (g.shuffles || 0) < 2 && !g.feet[0].up && !g.feet[1].up) {
+        const far = Math.abs(g.feet[0].x - s.x) > Math.abs(g.feet[1].x - s.x) ? 0 : 1;
+        const f = g.feet[far], o = g.feet[1 - far];
+        if (Math.abs(f.x - s.x) > 3.2 || Math.abs(f.y - o.y) > 1.5) {
+          g.shuffles = (g.shuffles || 0) + 1;
+          const side = -Math.sign(o.x - s.x) || Math.sign(f.x - s.x) || 1;
+          const [x, y] = footing(p, clamp(s.x + side * 1.8, p.l + 1, p.r - 1), o.y, true);
+          Object.assign(f, { up: true, settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0 });
+          g.restT = 0;
+        }
+      }
       g.feet.forEach((f, i) => {
         if (!f.up) return;
         if (!f.settle) {
           const o = g.feet[1 - i], side = Math.sign((f.x - o.x) * s.dir) || -1;
-          const [x, y] = footing(p, clamp(s.x + s.dir * side * 2, p.l + 1, p.r - 1), o.y);
+          const [x, y] = footing(p, clamp(s.x + s.dir * side * 2, p.l + 1, p.r - 1), o.y, true);
           Object.assign(f, { settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0 });
         }
         f.k = Math.min(1, f.k + dt / 0.16);
@@ -1970,12 +2036,13 @@
     }
     // Hips: as high as the planted feet let them, on a spring so they glide,
     // but never so high that a planted foot leaves the letter
-    const R = LEG * (walking ? cfg.reach : 0.985), Rmax = LEG * 0.997;
+    const sl = walking ? cfg.slack : 0.4;
+    const R = LEG * (walking ? cfg.reach : 0.999) + sl, Rmax = LEG * 0.9992 + sl;
     let want = -Infinity, need = -Infinity;
     for (const f of g.feet) {
       if (f.up) {
         // Settling toward where a swinging foot will land, before it lands
-        if (f.k > 0.45) {
+        if (f.k > 0.7) {
           const dx = f.settle ? f.tx - s.x : ((duty * len) / 2) * s.dir;
           want = Math.max(want, f.ty - Math.sqrt(Math.max(0, R * R - dx * dx)));
         }
@@ -1986,7 +2053,7 @@
       need = Math.max(need, f.y - Math.sqrt(Math.max(0, Rmax * Rmax - dx * dx)));
     }
     if (want === -Infinity) want = g.hy - (s.run ? 1.2 : 0); // both feet up mid-stride
-    const W = 32;
+    const W = 45;
     for (let n = Math.ceil(dt * 120), h = dt / Math.max(1, n); n-- > 0; ) {
       g.hv += (W * W * (want - g.hy) - 2 * W * g.hv) * h;
       g.hy += g.hv * h;
@@ -1999,8 +2066,12 @@
     if (!g || !gaitOn() || g.plat !== s.plat) return false;
     P.dy = g.hy - s.y;
     const lx = g.feet.map((f) => (f.x - s.x) * s.dir);
+    const Lm = THIGH + SHIN - 0.02;
     g.feet.forEach((f, i) => {
-      const [a, b] = reach(0, 0, lx[i], f.y - g.hy, THIGH, SHIN, false);
+      // Out of reach by a hair (the heel lifting): the tip rises straight up
+      // rather than sliding along the letter
+      const ly = Math.min(f.y - g.hy, Math.sqrt(Math.max(0, Lm * Lm - lx[i] * lx[i])));
+      const [a, b] = reach(0, 0, lx[i], ly, THIGH, SHIN, false);
       P.legs[i] = [a, -b];
     });
     if (s.mode === "walk") {
