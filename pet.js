@@ -1927,8 +1927,8 @@
     // lifting). The 2px round-capped line still meets the letter, and a leg
     // that straight reads as walking tall; without it, the hips riding even
     // half a pixel low shows as a deeply bent knee on legs this short.
-    walk: { len: 17, duty: 0.62, lift: 2.2, reach: 0.998, slack: 0.6 },
-    run: { len: 34, duty: 0.4, lift: 4, reach: 0.975, slack: 0.8 },
+    walk: { len: 19, duty: 0.6, lift: 2.9, reach: 0.998, slack: 0.6, dip: 0.6 },
+    run: { len: 36, duty: 0.4, lift: 5, reach: 0.975, slack: 0.8, dip: 1.4 },
   };
   const PLANTED = ["stand", "look", "wave", "scratch", "shell", "present", "read", "sneeze", "peek", "point", "yawn", "pet"];
   const gaitOn = () => s.plat && !s.rot && (s.mode === "walk" || (s.mode === "idle" && PLANTED.includes(s.kind)));
@@ -1965,11 +1965,35 @@
     });
     s.gt = { feet, ph: 0, dir: s.dir, plat: s.plat, walking: false, hy: s.y + (P ? P.dy : 0), hv: 0 };
   }
+  // Out fast, in fast: no hanging in the air before the heel comes down. The
+  // foot comes up early, as the knee bends to swing it through, and reaches
+  // forward on the way down.
+  const swingEase = (k) => 0.45 * k + 0.55 * smooth(k);
+  const swingUp = (k) => Math.sin(Math.PI * k) * (1.25 - 0.5 * k); // peaks a little before halfway
   function liftFoot(f, ph, len, duty, ref) {
     // Lands as this foot's phase comes round to 0, half a stance ahead of the hips
     const tx = s.x + s.dir * ((1 - ph) * len + (duty * len) / 2);
-    const [x, y] = footing(s.plat, clamp(tx, s.plat.l + 1, s.plat.r - 1), ref);
-    Object.assign(f, { up: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: ph, k: 0 });
+    let [x, y] = footing(s.plat, clamp(tx, s.plat.l + 1, s.plat.r - 1), ref);
+    // Not just past the edge of a taller letter: the foot would have to hover
+    // over it and then drop. Land on it, or a little further on, instead.
+    const tall = (x, y) => surface(s.plat, x - s.dir * 1.6, 1.4) < y - 1.6;
+    if (tall(x, y)) {
+      let best = null;
+      for (const d of [-3, -2.2, -1.4, -0.6, 0.6, 1.4, 2.2, 3]) {
+        const cx = clamp(tx + d, s.plat.l + 1, s.plat.r - 1), c = [cx, surface(s.plat, cx, 1)];
+        if (!tall(c[0], c[1]) && (!best || Math.abs(c[0] - tx) + Math.abs(c[1] - y) < Math.abs(best[0] - tx) + Math.abs(best[1] - y))) best = c;
+      }
+      if (best) [x, y] = best;
+    }
+    // High enough to step over the tallest letter on the way, planned now so
+    // the foot rises smoothly rather than jumping as it meets a capital
+    let lift = s.run ? GAIT.run.lift : GAIT.walk.lift;
+    for (let i = 1; i < 12; i++) {
+      const k = i / 12, e = swingEase(k), up = swingUp(k);
+      const top = surface(s.plat, f.x + (x - f.x) * e, 1.2) - 0.8, base = f.y + (y - f.y) * e;
+      if (base > top && up > 0.6) lift = Math.max(lift, (base - top) / up); // mid-swing only; near the ends the clamp below eases it over
+    }
+    Object.assign(f, { up: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: ph, k: 0, lift: Math.min(lift, 5), py: f.y });
   }
   function gaitStep(dt) {
     if (!gaitOn()) { s.gt = null; return; }
@@ -1994,7 +2018,7 @@
         const a = (prev + i * 0.5) % 1, b = (g.ph + i * 0.5) % 1;
         const other = g.feet[1 - i];
         if (f.up) {
-          if (b < a) { Object.assign(f, { up: false, x: f.tx, y: f.ty }); return; } // came round: down
+          if (b < a) { Object.assign(f, { up: false, x: f.tx, y: f.ty }); g.landT = 0; return; } // came round: down
           f.k = clamp((b - f.s0) / (1 - f.s0), 0, 1);
         } else if (a < duty && b >= duty) liftFoot(f, b, len, duty, other.y);
       });
@@ -2012,7 +2036,7 @@
           g.shuffles = (g.shuffles || 0) + 1;
           const side = -Math.sign(o.x - s.x) || Math.sign(f.x - s.x) || 1;
           const [x, y] = footing(p, clamp(s.x + side * 1.8, p.l + 1, p.r - 1), o.y, true);
-          Object.assign(f, { up: true, settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0 });
+          Object.assign(f, { up: true, settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0, py: f.y });
           g.restT = 0;
         }
       }
@@ -2021,7 +2045,7 @@
         if (!f.settle) {
           const o = g.feet[1 - i], side = Math.sign((f.x - o.x) * s.dir) || -1;
           const [x, y] = footing(p, clamp(s.x + s.dir * side * 2, p.l + 1, p.r - 1), o.y, true);
-          Object.assign(f, { settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0 });
+          Object.assign(f, { settle: true, fx: f.x, fy: f.y, tx: x, ty: y, s0: 0, k: 0, py: f.y });
         }
         f.k = Math.min(1, f.k + dt / 0.16);
         if (f.k >= 1) Object.assign(f, { up: false, settle: false, x: f.tx, y: f.ty });
@@ -2030,9 +2054,16 @@
     // Swinging feet: an arc that always clears the letters under it
     for (const f of g.feet) {
       if (!f.up) continue;
-      const e = smooth(f.k);
+      const e = f.settle ? smooth(f.k) : swingEase(f.k);
       f.x = f.fx + (f.tx - f.fx) * e;
-      f.y = Math.min(f.fy + (f.ty - f.fy) * e - (f.settle ? 1.5 : cfg.lift) * Math.sin(Math.PI * f.k), surface(p, f.x, 1) - 0.8);
+      const up = f.settle ? Math.sin(Math.PI * f.k) : swingUp(f.k);
+      let y = Math.min(f.fy + (f.ty - f.fy) * e - (f.settle ? 1.5 : f.lift ?? cfg.lift) * up, surface(p, f.x, 1) - 0.8);
+      // Once past a tall letter, come down off it smoothly rather than drop
+      if (f.py != null && y > f.py + 80 * dt && f.k < 0.98) y = f.py + 80 * dt;
+      // and rise to clear one smoothly too, unless it would mean going through it
+      const floorY = surface(p, f.x, 1) - 0.8;
+      if (f.py != null && y < f.py - 90 * dt && f.py - 90 * dt <= floorY) y = f.py - 90 * dt;
+      f.y = f.py = y;
     }
     // Hips: as high as the planted feet let them, on a spring so they glide,
     // but never so high that a planted foot leaves the letter
@@ -2041,10 +2072,13 @@
     let want = -Infinity, need = -Infinity;
     for (const f of g.feet) {
       if (f.up) {
-        // Settling toward where a swinging foot will land, before it lands
-        if (f.k > 0.7) {
-          const dx = f.settle ? f.tx - s.x : ((duty * len) / 2) * s.dir;
-          want = Math.max(want, f.ty - Math.sqrt(Math.max(0, R * R - dx * dx)));
+        // Settling toward where a swinging foot will land, before it lands:
+        // from where the hips will be then, eased in over the second half
+        if (f.k > 0.6) {
+          const dx = f.settle ? f.tx - s.x : f.tx - (s.x + s.dir * len * (1 - f.s0) * (1 - f.k));
+          const h = f.ty - Math.sqrt(Math.max(0, R * R - dx * dx));
+          const w = smooth(clamp((f.k - 0.6) / 0.3, 0, 1));
+          want = Math.max(want, h > g.hy ? g.hy + (h - g.hy) * w : h);
         }
         continue;
       }
@@ -2053,6 +2087,12 @@
       need = Math.max(need, f.y - Math.sqrt(Math.max(0, Rmax * Rmax - dx * dx)));
     }
     if (want === -Infinity) want = g.hy - (s.run ? 1.2 : 0); // both feet up mid-stride
+    // Just after each heel strike the body sinks a little onto the new leg,
+    // its knee giving, then rises over it
+    if (walking) {
+      g.landT = (g.landT ?? 1) + dt;
+      want += cfg.dip * Math.sin(Math.PI * clamp(g.landT / 0.24, 0, 1));
+    }
     const W = 45;
     for (let n = Math.ceil(dt * 120), h = dt / Math.max(1, n); n-- > 0; ) {
       g.hv += (W * W * (want - g.hy) - 2 * W * g.hv) * h;
@@ -2079,7 +2119,7 @@
       const sw = (i) => clamp(lx[1 - i] / LEG, -1, 1);
       P.arms = s.run
         ? [[sw(0) * 1.3, 1.5], [sw(1) * 1.3, 1.5]]
-        : [[sw(0) * 0.85, 0.3 + 0.15 * Math.max(0, sw(0))], [sw(1) * 0.85, 0.3 + 0.15 * Math.max(0, sw(1))]];
+        : [[sw(0) * 1.3, 0.2 + 0.45 * Math.max(0, sw(0))], [sw(1) * 1.3, 0.2 + 0.45 * Math.max(0, sw(1))]];
     }
     return true;
   }
