@@ -634,13 +634,13 @@
 
   // ---- Mood ----
   // Energy runs down with running, cartwheels and climbing and comes back
-  // sitting and sleeping. Tired, he walks slower, slouches, yawns and looks
+  // sitting. Tired, he walks slower, slouches, yawns and looks
   // for somewhere to sit; full of beans, he runs and dances more.
   function mood(dt) {
     const m = s.mode, rate =
       m === "walk" ? (s.run ? -0.06 : -0.007) :
       m === "cartwheel" || m === "climb" ? -0.09 :
-      m === "sit" ? (s.sleep ? 0.07 : 0.03) :
+      m === "sit" ? 0.05 :
       m === "boxed" ? 0.05 :
       m === "idle" ? 0.006 : 0;
     s.energy = clamp(s.energy + rate * dt, 0, 1);
@@ -661,7 +661,7 @@
     if (s.mode === "sit" && s.hoverT > 0.8 && s.t - s.lastPet > 6) {
       s.lastPet = s.t;
       hearts(s.sleep ? 1 : 2);
-      if (!s.sleep) say(pick(["hehe", "\u2665", ":)"]), 1.1);
+      if (!s.sleep) say(pick(["hehe", "\u2665"]), 1.1);
       return false;
     }
     if (s.mode === "sit" && s.sleep) return false;
@@ -691,7 +691,7 @@
     if (s.hoverT > 0.8 && s.t - s.lastPet > 10 && (calmNow() || (s.mode === "idle" && s.kind === "wave"))) {
       s.lastPet = s.t;
       idle("pet", 2.2);
-      say(pick(["hehe", "\u2665", ":)", "that tickles"]), 1.2);
+      say(pick(["hehe", "\u2665", "that tickles"]), 1.2);
       hearts(2);
       return true;
     }
@@ -1357,7 +1357,7 @@
   function sit(dt) {
     s.timer -= dt;
     const quiet = s.t - s.lastMove;
-    if (!s.sleep && !reduce && s.modeT > (s.energy < 0.3 ? 4 : 12) && quiet > 8) s.sleep = true;
+    // (No dozing off: his face is a photo, eyes open, so zzz reads wrong)
     if (s.sleep) {
       if (quiet < 0.2 && cursorNear(150)) { s.sleep = false; s.modeT = 0; say("!", 0.6); }
       return;
