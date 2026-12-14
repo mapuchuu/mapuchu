@@ -607,7 +607,7 @@
     { id: "aws", find: ["AWS EC2"], say: "cloudy up here" },
     { id: "parametrix", find: ["Parametrix"], act: "hat" },
     { id: "tax", find: ["Tax Accounting"], say: "can you do my taxes" },
-    { id: "anthropeum", find: ["Anthropeum"], say: "600k players\u2026 and me" },
+    { id: "anthropeum", find: ["Anthropeum"], say: "I'd guess\u2026 Mesopotamia?" },
     { id: "press", find: ["New York Times", "NPR", "Scientific American", "Smithsonian Magazine"], say: "we're famous!", act: "wave" },
     { id: "bedroom", find: ["my bedroom"], say: "rent free HQ" },
     { id: "tiktok", find: ["TikTok"], say: "60M views \u{1F440}", act: "dance" },
