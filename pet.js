@@ -761,6 +761,7 @@
     { id: "detect", find: ["metal detecting"], act: "detect" },
     { id: "fish", find: ["Walstad fish tanks"], act: "fish" },
     { id: "bus", find: ["MiniBusBoard"], say: "is that my bus?" },
+    { id: "cases", find: ["case competitions"], say: "next slide, please", act: "present" },
     { id: "magic", find: ["Magic the gathering"], say: "I tap two lands\u2026" },
     { id: "swan", find: ["The Black Swan"], say: "didn't see that coming", act: "read" },
     { id: "books", books: true, act: "read" },
