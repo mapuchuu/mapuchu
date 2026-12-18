@@ -1,8 +1,8 @@
 // A tiny stick figure who lives in the toy box next to the name.
 // Press the red button and he springs out like a jack-in-the-box, lands on
 // the "now" line and sits on its edge. He walks on the actual tops of the
-// letters, drops through lines that have text right above them, watches the
-// cursor, dozes off, and panics when you pick him up by the head. If the
+// letters, walks along any line (his head pokes up past the one above),
+// watches the cursor, and panics when you pick him up by the head. If the
 // cursor hovers just above him he may jump up, grab it, swing and flip off.
 // Now and then he cartwheels, climbs up or down between lines, sprints (and
 // skids to a teetering stop at the end of a line), reads the words under his
@@ -57,7 +57,7 @@
   // HEAD_R: half the head's height. It's a bobblehead, so the face photo reads;
   // the chin sits on the top of the neck.
   const NECK = 11, SHOULDER = 9.5, HEAD_R = 9.5, HEAD_Y = NECK - 1 + HEAD_R, HEAD_W = HEAD_R * 0.75; // HEAD_W: half its width
-  const G = 2200, WALK = 30, TIGHT = 44; // TIGHT: min headroom to stand on a line
+  const G = 2200, WALK = 30, TIGHT = 0; // TIGHT: min headroom to stand on a line (any line will do: his head can poke up past the one above)
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const chance = (p) => Math.random() < p;
@@ -113,7 +113,7 @@
     return v;
   }
 
-  const SELECTOR = "h1, .links, .now, main h2, main li, .books summary";
+  const SELECTOR = "h1, .links, .intro, .now, main h2, main li, .books summary";
   let plats = [], floor = { floor: true, l: 6, r: 600, y: 600 };
 
   function measure() {
@@ -758,7 +758,6 @@
     { id: "bedroom", find: ["my bedroom"], say: "rent free HQ" },
     { id: "tiktok", find: ["TikTok"], say: "60M views \u{1F440}", act: "dance" },
     { id: "coins", find: ["proto-currencies"], say: "this used to buy a goat", act: "shell" },
-    { id: "detect", find: ["metal detecting"], act: "detect" },
     { id: "fish", find: ["Walstad fish tanks"], act: "fish" },
     { id: "bus", find: ["MiniBusBoard"], say: "is that my bus?" },
     { id: "cases", find: ["case competitions"], say: "next slide, please", act: "present" },
