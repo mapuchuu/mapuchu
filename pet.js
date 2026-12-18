@@ -4,7 +4,8 @@
 // letters, walks along any line (his head pokes up past the one above),
 // watches the cursor, and panics when you pick him up by the head. If the
 // cursor hovers just above him he may jump up, grab it, swing and flip off.
-// Now and then he cartwheels, climbs up or down between lines, sprints (and
+// Now and then he cartwheels, climbs up or down between lines, throws a
+// grappling hook up to a line too high to jump to and climbs the rope, sprints (and
 // skids to a teetering stop at the end of a line), reads the words under his
 // feet, dances, sneezes or trips. At the bottom of the page he potters about
 // for a while before heading for the mortar.
@@ -216,7 +217,24 @@
   }
 
   // After a layout change, put him back on the same line of the same element
+  // The same line of the same element in the fresh measurements
+  function remeasured(old) {
+    if (!old || old.floor || plats.includes(old)) return old;
+    const same = plats.filter((q) => q.el === old.el);
+    return same.length ? same.reduce((a, b) => (Math.abs(b.y - old.y) < Math.abs(a.y - old.y) ? b : a)) : old;
+  }
   function rebind() {
+    // A hook or a climb in progress keeps hold of its line
+    if (s.hk) {
+      const o = s.hk.p, n = remeasured(o);
+      if (n !== o) { s.hk.A.y += n.y - o.y; s.hk.p = n; }
+    }
+    if (s.cl) {
+      const o = s.cl.p, n = remeasured(o);
+      if (n !== o && s.mode === "climb") { const d = n.y - o.y; s.cl.hy += d; for (const k of s.cl.keys || []) k.y += d; }
+      s.cl.p = n;
+      if (s.cl.top) s.cl.top = remeasured(s.cl.top);
+    }
     const old = s.plat;
     if (!old) return;
     let p = floor;
@@ -256,7 +274,7 @@
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | climb | skid | stumble
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | climb | hook | skid | stumble
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
     rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
@@ -266,8 +284,8 @@
     heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
-    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, zone: null, nextRemark: 8, hatT: -9, hatEnd: -9, fishing: false, lookAt: null, gaze: 0, watchUntil: 0, watchNext: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
-    energy: 0.8, lastBored: 0, braceAt: -99, pointAt: null, lastPoint: -99, hoverT: 0, lastPet: -99, lastStartle: -99, gt: null, blend: null, lastP: null, lastPT: -9,
+    run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, zone: null, nextRemark: 4, hatT: -9, hatEnd: -9, fishing: false, lookAt: null, gaze: 0, watchUntil: 0, watchNext: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
+    energy: 0.8, lastBored: 0, braceAt: -99, pointAt: null, lastPoint: -99, hoverT: 0, lastPet: -99, lastStartle: -99, gt: null, blend: null, lastP: null, lastPT: -9, hk: null, hands: null,
   };
   const spring = { L: 0, v: 0, target: 0, k: 900, damp: 10, hold: 0 };
   let parts = [];
@@ -327,6 +345,7 @@
     }
     if (chance((fl ? 0.3 : 0.16) * pep) && tryClimb()) return;
     if (chance(0.08 * pep) && tryJumpUp()) return;
+    if (chance(0.07 * pep) && tryHook()) return;
     if (chance(0.09 * pep) && tryCartwheel()) return;
     if (s.mode === "walk" || chance(0.35)) {
       const kinds = ["stand", "stand", "look", "look", "stretch", "scratch", "dance", "tap", "sneeze"];
@@ -350,7 +369,14 @@
   // Where he can walk on p. On the floor the mortar stands in the way,
   // unless he's heading for it.
   function bounds(p) {
-    if (p.floor && s.intent !== "mortar") return [p.l + 3, Math.min(p.r - 3, mortarGeom().x - 30)];
+    if (p.floor && s.intent !== "mortar") {
+      // Not past the mortar, but if he's already standing closer than that
+      // (dropped there, or he stopped on his way in) he stays put rather than
+      // being yanked back
+      const m = mortarGeom().x, l = p.l + 3, r = p.r - 3;
+      if (s.x < m) return [l, Math.min(r, Math.max(m - 30, s.x))];
+      return [Math.min(r, Math.max(l, m + 30, s.x)), r];
+    }
     return [p.l + 3, p.r - 3];
   }
 
@@ -518,6 +544,7 @@
     if (b.ph === "hang") s.x += Math.sin(k * Math.PI * 2) * 1.5 * c.e; // a little swing
     c.ph = b.ph; c.k = k; c.lean = a.lean + (b.lean - a.lean) * e;
     if (s.modeT >= c.T) {
+      s.hk = null;
       if (!plats.includes(c.p) && c.p !== floor) { fallFree(); return; }
       stand(c.p);
       if (c.down) s.dir = c.e; // turns back round
@@ -603,6 +630,199 @@
     return false;
   }
 
+  // ---- Grappling hook: for lines too high to jump to ----
+  // He whirls a little hook overhead, throws it onto a line well above him,
+  // tugs to check it holds, then climbs the rope hand over hand, swinging a
+  // bit, and pulls himself up over the letters like any other climb.
+  const GRIP = [7.2, -18.4]; // hands on the rope, from the hip (facing right): where the ledge climb hangs from
+  const HOOK_SPIN = 1.3, HOOK_TUG = 0.6;
+  function tryHook() {
+    const cur = s.plat;
+    if (!cur || reduce) return false;
+    const feet = s.y + LEG, opts = [];
+    for (const p of plats) {
+      if (p === cur || p.r - p.l < 40) continue;
+      const rise = feet - p.y;
+      if (rise < 150 || rise > 420 || p.y < scrollY + 30) continue; // higher than a jump, and on screen
+      for (let i = 0; i < 6; i++) {
+        const ax = rand(p.l + 10, p.r - 10);
+        if (Math.abs(ax - s.x) > rise * 0.45) continue; // not too far out to the side
+        const hy = surface(p, ax, 1.5);
+        // Room to come up over the letters there, and to stand on them after
+        if (!clear(ax, hy - 12, hy + 2, [p])) continue;
+        const d = ax >= s.x ? 1 : -1, endX = ax + d * 12;
+        if (endX < p.l + 3 || endX > p.r - 3) continue;
+        opts.push({ p, ax, hy, rise });
+        break;
+      }
+    }
+    if (!opts.length) return false;
+    const o = pick(opts);
+    s.dir = o.ax >= s.x ? 1 : Math.abs(o.ax - s.x) < 4 ? s.dir : -1;
+    s.hk = { p: o.p, A: { x: o.ax, y: o.hy }, ph: "spin", th: 0, w: 0, R: null, flyT: 0.3 + o.rise / 1300 };
+    s.intent = null;
+    setMode("hook");
+    s.lookAt = { x: o.ax, y: o.hy, until: s.t + HOOK_SPIN + 1 };
+    if (chance(0.5)) say(pick(["hmm", "up there", "hold my rope"]), 0.9);
+    return true;
+  }
+  function hooking(dt) {
+    const h = s.hk;
+    if (!h || (!plats.includes(h.p) && h.p !== floor)) { s.hk = null; s.rot = 0; s.plat ? idle("look", 0.6) : fallFree(); return; }
+    const hand = s.hands ? s.hands[0] : [s.x, s.y - 30];
+    if (h.ph === "spin") {
+      ground(dt);
+      h.w = Math.min(17, 7 + 9 * s.modeT);
+      h.th += h.w * dt;
+      if (s.modeT >= HOOK_SPIN) {
+        // Let go at the top of a whirl, out toward the line
+        h.ph = "throw"; h.t0 = s.modeT;
+        h.R = { x: hand[0] + 11 * Math.sin(h.th), y: hand[1] - 11 * Math.cos(h.th) };
+        say(pick(["hyah!", "hup!", "yoink"]), 0.7);
+      }
+      return;
+    }
+    if (h.ph === "throw") {
+      ground(dt);
+      if (s.modeT - h.t0 >= h.flyT) {
+        h.ph = "tug"; h.t0 = s.modeT;
+        parts.push({ kind: "dirt", x: h.A.x, y: h.A.y, vx: rand(-30, 30), vy: -rand(40, 80), life: 0.3, max: 0.3 });
+      }
+      return;
+    }
+    if (h.ph === "tug") {
+      ground(dt);
+      if (s.modeT - h.t0 >= HOOK_TUG) {
+        // Off the ground: the rope takes him and he swings under the hook
+        const gx = s.x + s.dir * GRIP[0], gy = s.y + GRIP[1];
+        const ax = h.A.x + s.dir * 1.5; // where his hands end up: just past the hook
+        h.L = Math.max(4, Math.hypot(gx - ax, gy - h.A.y));
+        h.phi = Math.atan2(gx - ax, gy - h.A.y);
+        h.pw = 0; h.c = 0; h.L0 = h.L;
+        h.ph = "rope";
+        s.plat = null;
+        hookBody();
+        if (chance(0.4)) say(pick(["here goes", "hup", "ok ok ok"]), 0.8);
+      }
+      return;
+    }
+    // Climbing: hand over hand, quick pulls with a pause between, while the
+    // swing dies down (faster the shorter the rope gets)
+    h.c += dt * 2 * Math.PI * 2.2;
+    h.L = Math.max(1, h.L - 210 * Math.max(0, Math.sin(h.c)) * dt);
+    const damp = 1.4 + 40 / h.L;
+    h.pw += (-(G / h.L) * Math.sin(h.phi) - damp * h.pw) * dt;
+    h.phi += h.pw * dt;
+    if (h.L < 30) h.phi *= Math.max(0, 1 - dt * 6);
+    hookBody();
+    if (h.L <= 1.5) toLedge();
+  }
+  // Put him on the rope: hands at distance L down it, body hanging along it
+  function hookBody() {
+    const h = s.hk, sn = Math.sin(h.phi), cs = Math.cos(h.phi);
+    h.G = { x: h.A.x + s.dir * 1.5 + h.L * sn, y: h.A.y + h.L * cs };
+    s.rot = -h.phi;
+    const c = Math.cos(s.rot), si = Math.sin(s.rot), gx = s.dir * GRIP[0], gy = GRIP[1];
+    s.x = h.G.x - (gx * c - gy * si);
+    s.y = h.G.y - (gx * si + gy * c);
+  }
+  // At the top of the rope: the rest is the ledge climb, from the hang
+  function toLedge() {
+    const h = s.hk, e = -s.dir, edge = h.A.x, hy = h.A.y, p = h.p, L = UPPER + FORE;
+    const hang = { x: edge + e * (0.735 * L - 3.85), y: hy + 0.71 * L + 9.2 }, endX = edge - e * 12;
+    const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
+    s.rot = 0;
+    s.cl = { p, e, edge, xs: s.x, hy, hook: true, keys: [
+      K(0, s.x, s.y, -0.1), K(0.15, hang.x, hang.y, -0.25, "hang"),
+      K(0.53, edge + e * 1, hy + 3, 0.4, "pull"),
+      K(0.83, edge - e * 4, hy - 6, 0.5, "mantle"),
+      K(1.15, endX, surface(p, endX) - LEG, 0.02, "stand"),
+    ] };
+    s.cl.T = 1.15;
+    setMode("climb");
+    climb();
+    if (chance(0.5)) say(pick(["made it", "nngh", "easy"]), 0.8);
+  }
+  // Where the hook is now, and which way its shank points (toward the rope)
+  function hookAt() {
+    const h = s.hk, hand = s.hands ? s.hands[0] : [s.x, s.y - 30];
+    if (s.mode === "climb" || h.ph === "tug" || h.ph === "rope") return { x: h.A.x, y: h.A.y, a: Math.PI };
+    if (h.ph === "spin") return { x: hand[0] + 11 * Math.sin(h.th), y: hand[1] - 11 * Math.cos(h.th), a: h.th + Math.PI };
+    const k = clamp((s.modeT - h.t0) / h.flyT, 0, 1), R = h.R, A = h.A;
+    const cx = (R.x + A.x) / 2, cy = Math.min(R.y, A.y) - 50, u = 1 - k;
+    const x = u * u * R.x + 2 * u * k * cx + k * k * A.x, y = u * u * R.y + 2 * u * k * cy + k * k * A.y;
+    return { x, y, a: Math.atan2(hand[0] - x, -(hand[1] - y)) };
+  }
+  function drawHook(x, y, a) {
+    ctx.save();
+    ctx.translate(x - VX, y - VY);
+    ctx.rotate(a);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 1.3;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(0, -6.5); // shank, up toward the rope
+    ctx.moveTo(0, 0); ctx.quadraticCurveTo(-4.2, 0.5, -4.4, -3.4); // tines
+    ctx.moveTo(0, 0); ctx.quadraticCurveTo(4.2, 0.5, 4.4, -3.4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -7.6, 1.1, 0, Math.PI * 2); // eye
+    ctx.stroke();
+    ctx.restore();
+  }
+  function rope(pts) {
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.globalAlpha = 0.75;
+    ctx.lineWidth = 1;
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0] - VX, pts[0][1] - VY);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0] - VX, pts[i][1] - VY);
+    ctx.stroke();
+    ctx.restore();
+  }
+  // Behind him: the rope he's climbing and the hook it hangs from
+  function drawHookBehind() {
+    const h = s.hk;
+    if (!h) return;
+    const climbing = s.mode === "hook" && h.ph === "rope";
+    const hanging = s.mode === "climb" && s.cl && s.cl.hook;
+    if (!climbing && !hanging) return;
+    const A = h.A;
+    if (climbing) {
+      // Taut above his hands; the end he's climbed past dangles below
+      const G = h.G, sn = Math.sin(h.phi), cs = Math.cos(h.phi), tail = Math.min(34, h.L0 - h.L + 8);
+      rope([[A.x + s.dir * 1.5, A.y], [G.x, G.y], [G.x + sn * tail * 0.5, G.y + cs * tail * 0.5], [G.x + sn * tail * 0.3 + Math.sin(s.t * 3) * 1.5, G.y + tail]]);
+    } else {
+      const fade = s.cl.ph === "stand" ? 1 - s.cl.k : 1;
+      if (fade <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      rope([[A.x, A.y], [A.x - s.cl.e * 2 + Math.sin(s.t * 3), A.y + 30]]);
+      ctx.restore();
+    }
+    drawHook(A.x, A.y, Math.PI);
+  }
+  // In front: whirling it, throwing it, tugging on it
+  function drawHookFront() {
+    const h = s.hk;
+    if (!h || s.mode !== "hook" || h.ph === "rope" || !s.hands) return;
+    const k = hookAt(), hand = s.hands[0];
+    if (h.ph === "spin") rope([hand, [k.x, k.y]]);
+    else if (h.ph === "throw") {
+      // The rope pays out behind the hook in a loose curve
+      const mx = (hand[0] + k.x) / 2, my = (hand[1] + k.y) / 2 + 14;
+      const pts = [];
+      for (let i = 0; i <= 8; i++) {
+        const t = i / 8, u = 1 - t;
+        pts.push([u * u * hand[0] + 2 * u * t * mx + t * t * k.x, u * u * hand[1] + 2 * u * t * my + t * t * k.y]);
+      }
+      rope(pts);
+    } else rope([s.hands[1], hand, [k.x, k.y]]);
+    drawHook(k.x, k.y, k.a);
+  }
+
   function atEdge() {
     const p = s.plat;
     if (p.floor) { s.dir *= -1; idle("look", rand(0.6, 1.4)); return; }
@@ -639,7 +859,7 @@
   function mood(dt) {
     const m = s.mode, rate =
       m === "walk" ? (s.run ? -0.06 : -0.007) :
-      m === "cartwheel" || m === "climb" ? -0.09 :
+      m === "cartwheel" || m === "climb" || m === "hook" ? -0.09 :
       m === "sit" ? 0.05 :
       m === "boxed" ? 0.05 :
       m === "idle" ? 0.006 : 0;
@@ -765,7 +985,7 @@
     { id: "swan", find: ["The Black Swan"], say: "didn't see that coming", act: "read" },
     { id: "books", books: true, act: "read" },
   ];
-  const said = new Set();
+  const said = new Map(); // remark id -> when he said it (he may say it again after a while)
   // Where each phrase is on the page (rects in page coordinates)
   function findRemarks(sx, sy) {
     const nodes = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -799,13 +1019,13 @@
     // Standing on it, on a line a little above it, or just below it with it
     // at head height (he can only stand where there's room over his head)
     const on = (q) => s.x > q.l - 3 && s.x < q.r + 3 && feet > q.top - 48 && feet < q.b + 55;
-    const rm = REMARKS.find((r) => !said.has(r.id) && r.rects && r.rects.some(on));
+    const rm = REMARKS.find((r) => !(said.has(r.id) && s.t - said.get(r.id) < 90) && r.rects && r.rects.some(on));
     const id = rm ? rm.id : null;
     if (id === s.zone) return false;
     s.zone = id;
-    if (!rm || s.t < s.nextRemark || !chance(0.35)) return false;
-    said.add(rm.id);
-    s.nextRemark = s.t + rand(25, 45);
+    if (!rm || s.t < s.nextRemark || !chance(0.65)) return false;
+    said.set(rm.id, s.t);
+    s.nextRemark = s.t + rand(8, 16);
     doRemark(rm);
     return true;
   }
@@ -991,10 +1211,15 @@
     if (offscreen()) { teleportHome(); return; }
     s.dir = g.cx >= s.x ? 1 : -1;
     const go = () => {
-      const d = Math.hypot(g.cx - s.x, g.top - s.y);
-      jumpTo(g.cx, g.top - LEG, clamp(d / 420, 0.45, 0.85), "rim");
+      // Aim for an arc that peaks a little above the rim (or above where he
+      // is, if that's higher), and comes down onto it
+      const g = boxGeom(), ty = g.top - LEG;
+      s.rot = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
+      const apex = Math.max(24, Math.min(s.y, ty) - clamp(Math.abs(g.cx - s.x) * 0.15, 18, 40));
+      const T = (Math.sqrt(2 * G * Math.max(0, s.y - apex)) + Math.sqrt(2 * G * Math.max(0, ty - apex))) / G;
+      jumpTo(g.cx, ty, Math.max(0.35, T), "rim");
     };
-    if (s.mode === "air" || s.mode === "hang") go();
+    if (s.mode === "air" || s.mode === "hang" || !s.plat) go();
     else {
       if (s.mode === "sit") stand(s.plat);
       say("!", 0.4);
@@ -1019,9 +1244,9 @@
   }
 
   function perch(dt) {
-    const g = boxGeom();
-    s.x = g.cx;
-    s.y = g.top - LEG;
+    const g = boxGeom(), k = Math.min(1, dt * 30);
+    s.x += (g.cx - s.x) * k;
+    s.y += (g.top - LEG - s.y) * k;
     if ((s.timer -= dt) > 0) return;
     setMode("air"); // little hop, then straight down
     s.vx = 0;
@@ -1226,6 +1451,7 @@
       case "perch": return perch(dt);
       case "cartwheel": return cartwheel(dt);
       case "climb": return climb();
+      case "hook": return hooking(dt);
       case "tele":
         if (s.modeT >= TELE + 0.12) { setMode("perch"); s.timer = 0.5; say(pick(["bye!", "night!", "later!"]), 0.7); }
         return;
@@ -1419,7 +1645,7 @@
       if (s.x < floor.l + 2) { s.x = floor.l + 2; s.vx = Math.abs(s.vx) * 0.5; }
       if (s.x > floor.r - 2) { s.x = floor.r - 2; s.vx = -Math.abs(s.vx) * 0.5; }
     }
-    if (s.y < 22 && s.vy < 0 && s.target !== "basket") { s.y = 22; s.vy = -s.vy * 0.4; }
+    if (s.y < 22 && s.vy < 0 && s.target !== "basket" && s.target !== "rim") { s.y = 22; s.vy = -s.vy * 0.4; }
 
     if (s.target === "box") {
       s.x += (boxGeom().cx - s.x) * Math.min(1, dt * 20);
@@ -1439,13 +1665,10 @@
     if (s.target === "rim") {
       const g = boxGeom();
       if (s.vy > 0 && s.y >= g.top - LEG) {
-        setMode("perch");
-        s.x = g.cx;
-        s.y = g.top - LEG;
+        setMode("perch"); // settles onto the rim over a few frames (see perch)
         s.vx = s.vy = s.w = s.rot = 0;
         s.target = null;
         s.timer = 0.55;
-        s.dir = 1;
         say(pick(["bye!", "night!", "later!"]), 0.7);
       }
       return;
@@ -1610,6 +1833,41 @@
           P.legs = mix([[0.46, 2.4], [-0.35, 0.3]], stand.legs, e);
           P.arms = mix(P.arms, [[0.5, 0.6], [0.2, 0.6]], e);
           P.head = [0.5 * (1 - e), 0.2 * (1 - e)];
+        }
+        break;
+      }
+      case "hook": {
+        const h = s.hk;
+        if (!h) break;
+        if (h.ph === "rope") {
+          // Hands on the rope above him, one over the other; legs hooked round it
+          P.ground = false;
+          P.lean = 0;
+          P.head = [0.6, 0.2];
+          const sy = -SHOULDER, k = Math.sin(h.c), [gx, gy] = GRIP;
+          P.arms = [reach(0, sy, gx, gy - 3 * k, UPPER, FORE, true), reach(0, sy, gx - 0.5, gy + 3 * k, UPPER, FORE, true)];
+          P.legs = [[0.55 + 0.3 * Math.sin(h.c), 1.2], [0.15 + 0.2 * Math.cos(h.c), 0.7]];
+          break;
+        }
+        P.legs = [[0.28, 0.2], [-0.22, 0.12]];
+        const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+        const u = Math.atan2((h.A.x - s.x) * s.dir, h.A.y - (s.y + sy)); // toward the hook's target
+        if (h.ph === "spin") {
+          // Whirling it out in front, beside his head
+          P.arms = [[2.0 + 0.25 * Math.sin(h.th), 0.15 * Math.cos(h.th)], [-0.35, 0.4]];
+        } else if (h.ph === "throw") {
+          const k = smooth(clamp((s.modeT - h.t0) / 0.15, 0, 1));
+          P.arms = [[2.0 + (u - 2.0) * k, 0.05], [-0.5, 0.5]];
+          P.lean = 0.02 + 0.12 * k;
+        } else {
+          // Two sharp tugs, leaning back on it
+          const j = s.modeT - h.t0, jerk = j < 0.45 ? Math.max(0, Math.sin(j * Math.PI * 2 * 3.2)) : 0;
+          P.lean = -0.1 - 0.14 * jerk;
+          const sx2 = Math.sin(P.lean) * SHOULDER, sy2 = -Math.cos(P.lean) * SHOULDER;
+          const at = (d) => reach(sx2, sy2, sx2 + d * Math.sin(u), sy2 + d * Math.cos(u), UPPER, FORE, true);
+          P.arms = [at(12.5), at(8)];
+          P.legs = [[0.4, 0.35], [-0.25, 0.2]];
+          P.head = [0.4, -0.3];
         }
         break;
       }
@@ -2318,7 +2576,7 @@
     ctx.clearRect(0, 0, W, CH);
     drawSpring();
     drawMortar();
-    if (s.mode !== "boxed" && s.mode !== "loaded") drawGuy();
+    if (s.mode !== "boxed" && s.mode !== "loaded") { drawHookBehind(); drawGuy(); drawHookFront(); }
     drawParts();
   }
 
@@ -2391,7 +2649,7 @@
       }
       ctx.stroke();
     };
-    const gripping = s.mode === "climb" || s.mode === "hang" || (s.mode === "idle" && ["scratch", "read", "sneeze"].includes(s.kind));
+    const gripping = s.mode === "climb" || s.mode === "hang" || s.mode === "hook" || (s.mode === "idle" && ["scratch", "read", "sneeze"].includes(s.kind));
     if (!gripping) arms();
 
     const hx = sl * HEAD_Y + P.head[0], hy = -cl * HEAD_Y + P.head[1];
@@ -2421,6 +2679,13 @@
 
     if (gripping) arms();
     drawProps(P, shx, shy, LEG - P.dy);
+    // Where his hands are on the page (the hook's rope runs from them)
+    const m0 = ctx.getTransform();
+    s.hands = P.arms.map(([u, f]) => {
+      const ex = shx + UPPER * Math.sin(u), ey = shy + UPPER * Math.cos(u);
+      const q = m0.transformPoint(new DOMPoint(ex + FORE * Math.sin(u + f), ey + FORE * Math.cos(u + f)));
+      return [q.x / dpr + VX, q.y / dpr + VY];
+    });
 
     const m = ctx.getTransform();
     const hs = m.transformPoint(new DOMPoint(hx, hy));
