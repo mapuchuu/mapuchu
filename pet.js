@@ -159,11 +159,12 @@
           i += len;
         }
       }
-      // Inline images (the Longyan eye) are ground too
-      for (const img of el.querySelectorAll("img")) {
+      // Inline images (the Longyan eye) and icons (GitHub, LinkedIn, email) are ground too
+      for (const img of el.querySelectorAll("img, svg")) {
         const q = img.getBoundingClientRect();
         if (!q.width) continue;
-        const L = lines.find((L) => L.base > q.top - 2 && L.base < q.bottom + 6);
+        // Icons with no text beside them make a line of their own
+        const L = lines.find((L) => L.base > q.top - 2 && L.base < q.bottom + 6) || lineAt(q.bottom);
         if (L) L.segs.push({ l: q.left + sx, r: q.right + sx, top: q.top + sy });
       }
       for (const L of lines) {
