@@ -20,6 +20,7 @@
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const root = document.documentElement;
   const ink = getComputedStyle(root).getPropertyValue("--ink").trim() || "#000";
+  const paper = getComputedStyle(root).getPropertyValue("--bg").trim() || "#fff";
 
   // The canvas sits in the page rather than being fixed to the screen, so a
   // scroll moves it together with the text (on the compositor) and he can't
@@ -274,7 +275,7 @@
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | climb | hook | skid | stumble
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | climb | hook | skid | slide | tumble | stumble
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
     rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
@@ -296,7 +297,7 @@
     s.blend = s.lastP && s.t - s.lastPT < 0.1 ? s.lastP : null;
     s.mode = m; s.modeT = 0; s.run = false; s.fishing = false;
   }
-  function say(text, dur = 0.7) { s.bubble = text; s.bubbleT = dur; }
+  function say(text, dur = 0.7) { s.bubble = text; s.bubbleT = dur; s.bubOff = null; }
   function stand(p) { s.plat = p; s.y = surface(p, s.x) - LEG; }
   function edgeX(p, dir) { return dir > 0 ? p.r - 6 : p.l + 6; } // seat: hips well onto the last letter
 
@@ -1458,6 +1459,7 @@
       case "air": return air(dt);
       case "sit": return sit(dt);
       case "loaded": return loaded(dt);
+      case "tumble": return tumble(dt);
     }
     // Everything else stands on a line of text
     ground(dt);
@@ -1476,6 +1478,7 @@
         return;
       case "walk": return walk(dt);
       case "skid": return skid(dt);
+      case "slide": return slide(dt);
       case "stumble": return stumble(dt);
       case "idle":
         s.timer -= dt;
@@ -1701,10 +1704,161 @@
     s.spin = 0;
     stand(p);
     if (s.vy > 1100) { s.vy *= -0.3; s.vx *= 0.5; s.plat = null; return; } // bounce
+    const free = !s.target, vx = s.vx;
     s.vx = s.vy = s.rot = s.w = 0;
     s.target = null;
+    // Thrown (not a jump he aimed): he keeps his sideways speed. Too fast to
+    // keep his feet, he tumbles; otherwise he skids it off.
+    if (free && Math.abs(vx) > TUMBLE_MIN && !reduce) { startTumble(vx); return; }
+    if (free && Math.abs(vx) > SLIDE_MIN && !reduce) { startSlide(vx); return; }
     setMode("land");
-    s.timer = 0.28;
+    s.timer = s.landT = clamp(0.16 + s.impact / 3500, 0.2, 0.42);
+  }
+
+  // ---- Ragdoll flop after a really hard throw ----
+  // Too fast to keep his feet: he goes floppy and bounces end over end along
+  // the line, his big head bonking, each bounce lower and slower. Then he lies
+  // there in a heap for a moment before picking himself up.
+  const TUMBLE_MIN = 560;
+  // Floppy and splayed in the air; flat out on the ground. From his hip, in his own frame.
+  const RAG = { legs: [[0.7, 0.5], [-0.6, 0.9]], arms: [[2.1, 0.7], [-1.9, 0.5]], lean: 0 };
+  const SPLAT = { legs: [[0.15, 0.1], [-0.2, 0.25]], arms: [[2.7, 0.2], [-2.6, -0.2]], lean: 0 };
+  const STAND = { legs: [[0.95, 1.7], [0.75, 1.5]], arms: [[0.7, 0.5], [-0.3, 0.5]], lean: 0.25 }; // the crouch he gets up into
+  // Hip, knees, feet, elbows, hands, and the head with its radius
+  function posePts(Q) {
+    const pts = [[0, 0, 1]], sh = [Math.sin(Q.lean) * SHOULDER, -Math.cos(Q.lean) * SHOULDER];
+    for (const [th, b] of Q.legs) {
+      const k = [THIGH * Math.sin(th), THIGH * Math.cos(th)];
+      pts.push([k[0], k[1], 1], [k[0] + SHIN * Math.sin(th - b), k[1] + SHIN * Math.cos(th - b), 1]);
+    }
+    for (const [u, f] of Q.arms) {
+      const e = [sh[0] + UPPER * Math.sin(u), sh[1] + UPPER * Math.cos(u)];
+      pts.push([e[0], e[1], 1], [e[0] + FORE * Math.sin(u + f), e[1] + FORE * Math.cos(u + f), 1]);
+    }
+    pts.push([Math.sin(Q.lean) * HEAD_Y, -Math.cos(Q.lean) * HEAD_Y, HEAD_R]);
+    return pts;
+  }
+  const mixPose = (A, B, k) => ({ legs: mix(A.legs, B.legs, k), arms: mix(A.arms, B.arms, k), lean: A.lean + (B.lean - A.lean) * k });
+  // How far below his hip his lowest point is, turned by rot; and whether it's his head
+  function lowest(Q, rot) {
+    const c = Math.cos(rot), sn = Math.sin(rot), pts = posePts(Q);
+    let low = -Infinity, head = false;
+    pts.forEach(([x, y, r], i) => {
+      const v = s.dir * x * sn + y * c + r;
+      if (v > low) { low = v; head = i === pts.length - 1; }
+    });
+    return [low, head];
+  }
+  function startTumble(vx) {
+    setMode("tumble");
+    const d = Math.sign(vx);
+    s.dir = d;
+    const sp = Math.min(Math.abs(vx), 950);
+    s.tb = { phase: "flop", d, vx: d * sp * 0.75, vy: -clamp(sp * 0.45, 300, 460), w: d * clamp(sp / 55, 10, 16), hops: 0, max: sp > 800 ? 3 : 2, Q: RAG, T: 0, r0: 0, r1: 0 };
+    say(pick(["oof", "AAA", "whoa!"]), 0.6);
+  }
+  function tumble(dt) {
+    const T = s.tb, d = T.d, p = s.plat;
+    const gy = surface(p, s.x, 6);
+    if (T.phase === "flop") {
+      T.vy += G * dt;
+      s.x += T.vx * dt;
+      s.y += T.vy * dt;
+      s.rot += T.w * dt;
+      const [lo, hi] = p.floor ? bounds(p) : [p.l - 3, p.r + 3];
+      if (p.floor && (s.x < lo || s.x > hi)) { s.x = clamp(s.x, lo, hi); T.vx *= -0.4; }
+      else if (!p.floor && (s.x < lo || s.x > hi)) {
+        // Flopped off the end of the line
+        s.rot = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
+        fallFree();
+        s.vx = T.vx; s.vy = T.vy; s.w = T.w * 0.5;
+        return;
+      }
+      const [low, head] = lowest(RAG, s.rot);
+      if (s.y + low >= gy) {
+        s.y = gy - low;
+        if (T.vy > 0) {
+          // Bounce: lower, slower, and the spin knocked about
+          T.hops++;
+          if (head && T.hops <= 2 && chance(0.5)) say(pick(["bonk", "ow", "oof"]), 0.5);
+          for (let i = 0; i < 4; i++) parts.push({ kind: "dirt", x: s.x, y: gy, vx: rand(-60, 60), vy: -rand(40, 120), life: 0.35, max: 0.35 });
+          T.vx *= 0.7;
+          T.vy = -Math.max(T.vy * 0.55, 300 * Math.pow(0.6, T.hops)); // the spin's bumps eat his fall, so bounce on regardless
+          T.w = d * clamp(Math.abs(T.vx) / 40, 4, 14) * rand(0.85, 1.15);
+          if (Math.abs(T.vx) < 100 || T.hops > T.max) {
+            // Down for the count: settles onto his back or front, whichever is nearer
+            const r = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
+            T.phase = "settle"; T.T = 0; T.r0 = r; T.r1 = r >= 0 ? Math.PI / 2 : -Math.PI / 2;
+            if (T.hops >= 3 && chance(0.6)) s.impact = Math.max(s.impact, 1600); // dizzy once he's up
+          }
+        }
+      }
+      return;
+    }
+    T.T += dt;
+    let Q;
+    if (T.phase === "settle") {
+      // Slumps flat, sliding to a stop
+      const k = smooth(clamp(T.T / 0.3, 0, 1));
+      s.rot = T.r0 + (T.r1 - T.r0) * k;
+      T.vx *= Math.max(0, 1 - 8 * dt);
+      s.x = clamp(s.x + T.vx * dt, ...bounds(p));
+      Q = T.Q = mixPose(RAG, SPLAT, k);
+      if (T.T >= 0.3) { T.phase = "lie"; T.T = 0; T.lieFor = rand(0.6, 0.9); if (chance(0.5)) say(pick(["ugh", "...", "ow"]), 0.9); }
+    } else if (T.phase === "lie") {
+      Q = T.Q = SPLAT;
+      if (T.T >= T.lieFor) { T.phase = "up"; T.T = 0; }
+    } else {
+      // Picks himself up into a crouch
+      const k = smooth(clamp(T.T / 0.45, 0, 1));
+      s.rot = T.r1 * (1 - k);
+      Q = T.Q = mixPose(SPLAT, STAND, k);
+      if (T.T >= 0.45) {
+        s.rot = 0;
+        s.tb = null;
+        setMode("land");
+        s.timer = s.landT = 0.3;
+        return;
+      }
+    }
+    s.y = gy - lowest(Q, s.rot)[0];
+  }
+
+  // ---- Skidding to a stop after being thrown onto a line ----
+  // Sliding friction slows him at a steady rate, so faster throws skid further.
+  // He lands in a deep crouch that eases up as he slows, kicking up dust.
+  const SLIDE_MIN = 70, SLIDE_DECEL = 1300, SLIDE_MAX = 700;
+  function startSlide(vx) {
+    setMode("slide");
+    s.vx = clamp(vx, -SLIDE_MAX, SLIDE_MAX);
+    s.slideV0 = Math.abs(s.vx);
+    s.slideFace = Math.sign(s.vx * s.dir) || 1; // 1 sliding forward, -1 sliding backwards
+    if (s.slideV0 > 400) say(pick(["whoa", "wheee", "skrrt"]), 0.6);
+  }
+  function slide(dt) {
+    const v = Math.max(0, Math.abs(s.vx) - SLIDE_DECEL * dt), d = Math.sign(s.vx);
+    const [lo, hi] = bounds(s.plat);
+    const nx = s.x + d * v * dt;
+    // Ran out of line while still moving
+    if (!s.plat.floor && (nx < lo || nx > hi)) {
+      if (v > 220) { s.x = clamp(nx, lo - 4, hi + 4); fallFree(); s.vx = d * v * 0.8; s.vy = -60; say(pick(["nooo", "aaa!"]), 0.7); return; }
+      s.x = clamp(nx, lo, hi);
+      s.vx = 0;
+      s.dir = d; // turns to face the drop
+      idle("teeter", rand(1.1, 1.6));
+      say(pick(["whoa!", "eep"]), 0.8);
+      return;
+    }
+    s.x = clamp(nx, lo, hi);
+    s.vx = d * v;
+    if (v > 120 && chance(dt * 40)) {
+      parts.push({ kind: "dirt", x: s.x - d * 3, y: s.y + LEG, vx: -d * rand(10, 50) + s.vx * 0.15, vy: -rand(30, 90), life: 0.35, max: 0.35 });
+    }
+    if (v <= 0 || (s.plat.floor && (nx <= lo || nx >= hi))) {
+      s.vx = 0;
+      setMode("land"); // a short settle, then on with his day
+      s.timer = s.landT = 0.22;
+    }
   }
 
   function stepParts(dt) {
@@ -1973,12 +2127,50 @@
         }
         break;
       case "crouch":
-      case "land":
         P.legs = [[0.95, 1.7], [0.75, 1.5]];
         P.arms = [[0.7, 0.5], [-0.3, 0.5]];
         P.lean = 0.25;
         P.head = [0, 0];
         break;
+      case "land": {
+        // Squashes down on impact, then straightens up as the timer runs out
+        const k = clamp(s.modeT / (s.landT || 0.28), 0, 1);
+        const e = 1 - smooth(clamp((k - 0.25) / 0.75, 0, 1));
+        P.legs = mix([[0.12, 0.15], [-0.12, 0.15]], [[0.95, 1.7], [0.75, 1.5]], e);
+        P.arms = mix([[0.15, 0.2], [-0.15, 0.2]], [[0.7, 0.5], [-0.3, 0.5]], e);
+        P.lean = 0.25 * e;
+        P.head = [0, 0];
+        break;
+      }
+      case "tumble": {
+        P.ground = false;
+        P.head = [0, 0];
+        const T = s.tb;
+        if (!T || T.phase === "flop") {
+          // Limbs flung about, trailing the spin
+          const j = (a, b) => 0.35 * Math.sin(t * a + b);
+          P.legs = RAG.legs.map(([th, b], i) => [th + j(11 + i * 3, i), Math.max(0, b + j(9 + i * 2, 2 + i))]);
+          P.arms = RAG.arms.map(([u, f], i) => [u + j(13 + i * 4, 1 + i), f + j(8 + i * 3, i)]);
+          P.lean = RAG.lean;
+        } else {
+          P.legs = T.Q.legs.map((l) => [...l]);
+          P.arms = T.Q.arms.map((a) => [...a]);
+          P.lean = T.Q.lean;
+          if (T.phase === "lie") P.legs[1][1] += 0.25 * Math.max(0, Math.sin(s.t * 9)); // a feeble twitch
+        }
+        break;
+      }
+      case "slide": {
+        // Crouched low, feet planted in front, arms out for balance; rises as he slows
+        const sp = Math.abs(s.vx) / (s.slideV0 || 1), e = 0.35 + 0.65 * sp, f = s.slideFace;
+        const fwd = [[0.9 * e, 1.4 * e], [0.35 * e, 1.2 * e]];
+        const back = [[-0.2 * e, 1.3 * e], [-0.7 * e, 1.1 * e]];
+        P.legs = f > 0 ? fwd : back;
+        P.arms = [[1.3 * e + 0.15 * Math.sin(t * 19), 0.4], [-1.0 * e + 0.15 * Math.sin(t * 17), 0.4]];
+        P.lean = (f > 0 ? -0.25 : 0.3) * e;
+        P.head = [f > 0 ? -0.3 * e : 0.3 * e, 0];
+        break;
+      }
       case "dizzy":
         P.lean = 0.12 * Math.sin(t * 5);
         P.arms = [[0.3 + 0.1 * Math.sin(t * 5), 0.2], [-0.3, 0.2]];
@@ -2096,6 +2288,54 @@
   }
 
   // Is there text (other than line p) inside the head's box at (x, y)?
+  // ---- Where his words go ----
+  // Above his head if that's clear. Standing on a line with no room above it,
+  // his head is in the line above, so look nearby (higher up, or off to a
+  // side past the end of a line) for a spot with no text, keeping it close.
+  // Once a spot works it stays put until text gets in the way.
+  function textIn(l, r, t, b) {
+    let hit = 0;
+    for (const q of plats) {
+      if (q.y > b || q.base + 1 < t || q.l > r || q.r < l) continue;
+      for (const g of q.segs) {
+        if (g.l > r || g.r < l || g.top > b || q.base + 1 < t) continue;
+        hit += (Math.min(r, g.r) - Math.max(l, g.l)) * (Math.min(b, q.base + 1) - Math.max(t, g.top));
+      }
+    }
+    return hit;
+  }
+  // Nearby spots, nearest first: straight up, then off to either side
+  const BUB_TRIES = (() => {
+    const o = [];
+    for (let dy = 12; dy >= -40; dy -= 2) for (let k = -6; k <= 6; k++) o.push([k, dy]);
+    return o.sort((a, b) => Math.abs(a[0]) * 14 + Math.abs(a[1]) * (a[1] > 0 ? 3 : 1) - (Math.abs(b[0]) * 14 + Math.abs(b[1]) * (b[1] > 0 ? 3 : 1)));
+  })();
+  function bubbleSpot(hx, hy, w) {
+    const y0 = hy - HEAD_R - 5;
+    const lim = [VX + w / 2 + 4, VX + W - w / 2 - 4];
+    // k counts steps sideways; past +-1 it clears his head
+    const at = ([k, dy]) => {
+      const dx = k === 0 ? 0 : Math.sign(k) * (Math.abs(k) === 1 ? w / 4 : w / 2 + HEAD_W + 3 + (Math.abs(k) - 2) * 10);
+      return [clamp(hx + dx * s.dir, lim[0], lim[1]), y0 + dy];
+    };
+    const cost = (o) => {
+      const [x, y] = at(o);
+      // Beside his head is only clear if it misses the head too
+      if (o[1] > 0 && Math.abs(x - hx) < w / 2 + HEAD_W + 2) return Infinity;
+      return textIn(x - w / 2 - 2, x + w / 2 + 2, y - 9, y + 2);
+    };
+    if (s.bubOff && (s.t < s.bubNext || cost(s.bubOff) === 0)) return at(s.bubOff);
+    s.bubNext = s.t + 0.2; // nowhere clear: look again shortly, not every frame
+    let best = BUB_TRIES[0], bc = Infinity;
+    for (const o of BUB_TRIES) {
+      const c = cost(o);
+      if (c === 0) { best = o; bc = 0; break; }
+      if (c < bc - 1) { best = o; bc = c; }
+    }
+    s.bubOff = best;
+    return at(best);
+  }
+
   function textAt(x, y, p) {
     const hw = HEAD_W - 0.5, hh = HEAD_R - 0.5;
     for (const q of plats) {
@@ -2124,7 +2364,7 @@
   // or standing, each foot finds the letter under it instead: the hips sit
   // over the lower one and the other knee bends to reach the taller letter,
   // so he doesn't hop up and down as tall letters pass under him.
-  const IK_MODES = ["walk", "idle", "skid", "crouch", "stumble"];
+  const IK_MODES = ["walk", "idle", "skid", "slide", "crouch", "stumble"];
   function footIK(P, low) {
     const p = s.plat, dt = clamp(s.t - s.ikT, 0, 0.1);
     s.ikT = s.t;
@@ -2420,7 +2660,7 @@
     let m = "neutral";
     if (s.mode === "held" && s.heldT < 2.6) m = "panic";
     else if (s.sleep || s.blinkT < 0 || s.mode === "dizzy" || s.mode === "held" || (s.mode === "idle" && s.kind === "sneeze" && s.modeT > 0.9)) m = "closed";
-    else if (s.mode === "stumble" || (s.mode === "idle" && s.kind === "teeter")) m = "worried";
+    else if (s.mode === "stumble" || s.mode === "tumble" || (s.mode === "idle" && s.kind === "teeter")) m = "worried";
     else if (s.mode === "idle" && (s.kind === "read" || s.kind === "peek")) m = "down";
     const im = FACE_MOODS.includes(m) ? faceFor(m) : null, n = faceFor("neutral");
     return ready(im) ? im : ready(n) ? n : null;
@@ -2749,7 +2989,16 @@
     ctx.textAlign = "center";
     if (s.bubble) {
       ctx.font = "600 11px Inter, system-ui, sans-serif";
-      ctx.fillText(s.bubble, headX, headY - HEAD_R - 5);
+      const w = ctx.measureText(s.bubble).width;
+      const [bx, by] = bubbleSpot(headX + VX, headY + VY, w);
+      // On paper-coloured ground, so it reads even if it has to sit over text
+      ctx.fillStyle = paper;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx - VX - w / 2 - 3, by - VY - 10, w + 6, 14, 4);
+      else ctx.rect(bx - VX - w / 2 - 3, by - VY - 10, w + 6, 14);
+      ctx.fill();
+      ctx.fillStyle = ink;
+      ctx.fillText(s.bubble, bx - VX, by - VY);
     }
     if (s.sleep) {
       for (let i = 0; i < 3; i++) {
