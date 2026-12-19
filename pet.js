@@ -115,7 +115,7 @@
     return v;
   }
 
-  const SELECTOR = "h1, .links, .intro, .now, main h2, main li, .books summary";
+  const SELECTOR = "h1, .links, .now, main h2, main li, .books summary";
   let plats = [], floor = { floor: true, l: 6, r: 600, y: 600 };
 
   function measure() {
