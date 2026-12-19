@@ -1318,7 +1318,7 @@
     Object.assign(s, { x: g.cx, y: g.top + 22, vx: 0, vy: 0, rot: 0, w: 0, dir: 1, sleep: false, bubble: null, impact: 0, plat: null });
     parts = [];
     const tx = clamp(homeLink.getBoundingClientRect().left + scrollX + 12, home.l + 6, home.r - 30);
-    if (reduce) { s.x = tx; stand(home); sitAtEdge(); return; }
+    if (reduce) { s.x = tx; stand(home); sitAtEdge(); if (seeCode) seeCode.hidden = false; return; }
     spring.L = 0;
     spring.v = 0;
     spring.target = 0;
@@ -1406,6 +1406,7 @@
     box.addEventListener("animationend", () => box.classList.remove("hint", "thump"));
   }
 
+  const seeCode = document.querySelector(".seecode");
   box.addEventListener("click", () => {
     box.classList.remove("hint");
     wake();
@@ -1659,6 +1660,7 @@
     if (spring.target > 0 && spring.L >= 36) {
       const { tx, home } = s.launch;
       jumpTo(tx, surface(home, tx) - LEG, 0.45, home, "sit");
+      if (seeCode) seeCode.hidden = false; // he's out: now say where he comes from
       spring.damp = 3.5;
       spring.hold = 0.9;
       say("ta-da!", 0.8);
