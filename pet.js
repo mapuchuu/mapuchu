@@ -659,7 +659,9 @@
       }
     }
     if (!opts.length) return false;
-    const o = pick(opts);
+    return startHook(pick(opts));
+  }
+  function startHook(o) {
     s.dir = o.ax >= s.x ? 1 : Math.abs(o.ax - s.x) < 4 ? s.dir : -1;
     s.hk = { p: o.p, A: { x: o.ax, y: o.hy }, ph: "spin", th: 0, w: 0, R: null, flyT: 0.3 + o.rise / 1300 };
     s.intent = null;
@@ -711,7 +713,7 @@
     // Climbing: hand over hand, quick pulls with a pause between, while the
     // swing dies down (faster the shorter the rope gets)
     h.c += dt * 2 * Math.PI * 2.2;
-    h.L = Math.max(1, h.L - 210 * Math.max(0, Math.sin(h.c)) * dt);
+    h.L = Math.max(1, h.L - (s.goal ? 320 : 210) * Math.max(0, Math.sin(h.c)) * dt); // quicker when he's headed somewhere
     const damp = 1.4 + 40 / h.L;
     h.pw += (-(G / h.L) * Math.sin(h.phi) - damp * h.pw) * dt;
     h.phi += h.pw * dt;
@@ -868,6 +870,123 @@
     s.energy = clamp(s.energy + rate * dt, 0, 1);
   }
 
+  // ---- Sent somewhere: click a line and he goes there ----
+  // The line under the click, and the nearest spot on it with room to stand
+  function clickedLine(x, y) {
+    let best = null, bd = Infinity;
+    for (const p of plats) {
+      if (x < p.l - 4 || x > p.r + 4 || y < p.y - 6 || y > p.base + 8) continue;
+      const d = Math.abs(y - (p.y + p.base) / 2);
+      if (d < bd) { bd = d; best = p; }
+    }
+    if (!best) return null;
+    const lo = best.l + 6, hi = best.r - 6, x0 = clamp(x, lo, hi);
+    for (let d = 0; d <= hi - lo; d += 3) {
+      for (const tx of d ? [x0 - d, x0 + d] : [x0]) if (tx >= lo && tx <= hi && roomy(best, tx)) return { p: best, x: tx };
+    }
+    return { p: best, x: null };
+  }
+  // He works out a way there one move at a time: walk along his line, hop
+  // up or down to a line in reach, climb up over the end of a line, or throw
+  // the hook at one far above. Then he looks again from wherever he is.
+  const JUMP_UP = 140, JUMP_SIDE = 200, DROP_SIDE = 260, DROP_MAX = 240;
+  // The spot on p with room to stand that's nearest want, within [lo, hi]
+  function spotNear(p, want, lo, hi) {
+    lo = Math.max(lo, p.l + 8); hi = Math.min(hi, p.r - 8);
+    if (lo > hi) return null;
+    const x0 = clamp(want, lo, hi);
+    for (let d = 0; d <= hi - lo; d += 4) {
+      for (const x of d ? [x0 - d, x0 + d] : [x0]) if (x >= lo && x <= hi && roomy(p, x)) return x;
+    }
+    return null;
+  }
+  function pursue() {
+    const g = s.goal, cur = s.plat;
+    if (!plats.includes(g.p) || s.t > g.until || ++g.steps > 14) { s.goal = null; return false; }
+    if (s.mode === "sit") { s.x -= s.dir * 4; stand(cur); }
+    s.intent = null;
+    s.sleep = false;
+    if (cur === g.p) {
+      if (Math.abs(g.x - s.x) < 4) { s.goal = null; idle("look", rand(2, 3.5)); return true; }
+      walkOn(g.x > s.x ? 1 : -1, Infinity);
+      s.intent = "go";
+      s.ax = g.x;
+      return true;
+    }
+    // Walked over to where he meant to go from: carry on with that
+    const nx = g.next;
+    g.next = null;
+    if (nx && nx.cur === cur && plats.includes(nx.p) && Math.abs(nx.from - s.x) < 8) return doMove(nx);
+    const gy = surface(g.p, g.x);
+    const cost = (x, y) => Math.abs(y - gy) + 0.5 * Math.abs(x - g.x);
+    const now = cost(s.x, s.y + LEG), [lo, hi] = bounds(cur), moves = [];
+    const add = (m) => {
+      m.score = cost(m.tx, m.ty) + 0.4 * Math.abs(m.from - s.x) + (m.extra || 0);
+      if (m.score < now - 8) moves.push(m);
+    };
+    // Places along his line he could go from
+    const froms = [s.x];
+    for (let x = lo; x <= hi; x += 24) if (Math.abs(x - s.x) > 12 && roomy(cur, x)) froms.push(x);
+    for (const p of plats) {
+      if (p === cur || p.r - p.l < 16) continue;
+      for (const from of froms) {
+        const feet = surface(cur, from), rise = feet - p.y;
+        // A hop up, across, or down
+        if (rise <= JUMP_UP && -rise <= DROP_MAX) {
+          const side = rise > 0 ? JUMP_SIDE : DROP_SIDE, tx = spotNear(p, g.x, from - side, from + side);
+          if (tx != null && !(rise > 18 && Math.abs(tx - from) < 25)) add({ kind: "jump", p, from, tx, ty: surface(p, tx) });
+        }
+        // The hook, for a line well above
+        if (rise >= 150 && rise <= 420) {
+          const k = rise * 0.45, want = clamp(g.x, from - k, from + k);
+          for (let i = 0; i < 6; i++) {
+            const ax = clamp(want + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 14, p.l + 10, p.r - 10);
+            if (Math.abs(ax - from) > k) continue;
+            const hy = surface(p, ax, 1.5), d = ax >= from ? 1 : -1, endX = ax + d * 12;
+            if (endX < p.l + 3 || endX > p.r - 3 || !clear(ax, hy - 12, hy + 2, [p])) continue;
+            add({ kind: "hook", p, from, ax, hy, rise, tx: endX, ty: surface(p, endX), extra: rise * 0.5 }); // slow, so only worth it for a big climb
+            break;
+          }
+        }
+      }
+      // Climbing up over the end of a line just above
+      for (const e of [1, -1]) {
+        const edge = e > 0 ? p.r : p.l, xs = edge + e * LEDGE_GAP;
+        if (xs < lo || xs > hi) continue;
+        const hy = surface(p, edge - e * 3, 2), h = surface(cur, xs) - hy;
+        if (h < 22 || h > 66 || !roomy(p, edge - e * 12) || !roomy(p, edge - e * 4) || !clear(xs, hy - 12, surface(cur, xs) - 1, [p, cur])) continue;
+        const tx = edge - e * 12;
+        add({ kind: "climb", p, from: xs, e, edge, hy, tx, ty: surface(p, tx), extra: -6 });
+      }
+    }
+    if (!moves.length) { s.goal = null; return false; } // no way there: forget it
+    moves.sort((a, b) => a.score - b.score);
+    const m = pick(moves.filter((o) => o.score < moves[0].score + 45)); // not always the same way
+    m.cur = cur;
+    return doMove(m);
+  }
+  function doMove(m) {
+    if (m.kind === "climb") {
+      s.cl = { p: m.p, e: m.e, edge: m.edge, xs: m.from, hy: m.hy };
+      if (Math.abs(m.from - s.x) < 3) startClimb();
+      else { walkOn(m.from > s.x ? 1 : -1, Infinity); s.intent = "climb"; s.ax = m.from; }
+      return true;
+    }
+    // Walk to where he'll go from first
+    if (Math.abs(m.from - s.x) > 6) {
+      walkOn(m.from > s.x ? 1 : -1, Infinity);
+      s.intent = "go";
+      s.ax = m.from;
+      s.goal.next = m;
+      return true;
+    }
+    if (m.kind === "hook") return startHook({ p: m.p, ax: m.ax, hy: m.hy, rise: m.rise });
+    const ty = m.ty - LEG, T = clamp(0.42 + Math.hypot(m.tx - s.x, ty - s.y) / 1500, 0.45, 1.2);
+    s.dir = m.tx >= s.x ? 1 : -1;
+    crouchThen(() => jumpTo(m.tx, ty, T, m.p, "via"), 0.2);
+    return true;
+  }
+
   // ---- Reacting to you ----
   // Scrolling hard shakes his world; clicking near him startles him; a link
   // you're hovering nearby gets pointed at; resting the cursor on him is a pet.
@@ -879,6 +998,14 @@
   }
   function react() {
     if (reduce || !s.plat) return false;
+    // You clicked a line: head there (once he's standing somewhere)
+    if (s.goal && !busy && !s.goingHome) {
+      const m = s.mode;
+      if ((m === "idle" && s.modeT > 0.15) || m === "sit" || (m === "walk" && s.intent !== "go" && s.intent !== "climb")) {
+        clickAt = null;
+        if (pursue()) return true;
+      }
+    }
     // Petted while sitting (or even asleep): he stays put and enjoys it
     if (s.mode === "sit" && s.hoverT > 0.8 && s.t - s.lastPet > 6) {
       s.lastPet = s.t;
@@ -1552,6 +1679,7 @@
       return;
     }
     if (s.intent === "fish") { walkOn(s.dir, Infinity); s.intent = "fish"; return; }
+    if (s.intent === "via") { s.intent = null; idle("stand", 0.5); return; } // on his way somewhere
     s.intent = null;
     idle(chance(0.5) ? "look" : "stand", rand(0.6, 1.4));
   }
@@ -1564,6 +1692,7 @@
     s.timer -= dt;
     if (s.intent === "mortar" && (s.dir > 0 ? s.x >= s.ax : s.x <= s.ax)) { s.x = s.ax; climbIn(); return; }
     if (s.intent === "climb" && (s.dir > 0 ? s.x >= s.ax : s.x <= s.ax)) { s.x = s.ax; startClimb(); return; }
+    if (s.intent === "go" && (s.dir > 0 ? s.x >= s.ax : s.x <= s.ax)) { s.x = s.ax; s.intent = null; idle("stand", 0.5); return; }
     const [lo, hi] = bounds(p);
     if (s.run) {
       if ((s.dashT -= dt) <= 0) {
@@ -1754,8 +1883,13 @@
     const d = Math.sign(vx);
     s.dir = d;
     const sp = Math.min(Math.abs(vx), 950);
-    s.tb = { phase: "flop", d, vx: d * sp * 0.75, vy: -clamp(sp * 0.45, 300, 460), w: d * clamp(sp / 55, 10, 16), hops: 0, max: sp > 800 ? 3 : 2, Q: RAG, T: 0, r0: 0, r1: 0 };
-    say(pick(["oof", "AAA", "whoa!"]), 0.6);
+    s.tb = {
+      phase: "flop", d, vx: d * sp * rand(0.65, 0.85), vy: -clamp(sp * 0.45, 300, 460) * rand(0.9, 1.25),
+      w: d * clamp(sp / 55, 10, 16) * rand(0.8, 1.35), hops: 0, max: (sp > 800 ? 3 : 2) + (chance(0.35) ? 1 : 0),
+      Q: RAG, T: 0, r0: 0, r1: 0,
+      fl: [rand(0.8, 1.3), rand(0.8, 1.3), rand(0, 6), rand(0.35, 0.55)], // how his limbs flail this time
+    };
+    say(pick(["oof", "AAA", "whoa!", "WAAA", "nooo"]), 0.6);
   }
   function tumble(dt) {
     const T = s.tb, d = T.d, p = s.plat;
@@ -1782,9 +1916,11 @@
           T.hops++;
           if (head && T.hops <= 2 && chance(0.5)) say(pick(["bonk", "ow", "oof"]), 0.5);
           for (let i = 0; i < 4; i++) parts.push({ kind: "dirt", x: s.x, y: gy, vx: rand(-60, 60), vy: -rand(40, 120), life: 0.35, max: 0.35 });
-          T.vx *= 0.7;
-          T.vy = -Math.max(T.vy * 0.55, 300 * Math.pow(0.6, T.hops)); // the spin's bumps eat his fall, so bounce on regardless
-          T.w = d * clamp(Math.abs(T.vx) / 40, 4, 14) * rand(0.85, 1.15);
+          T.vx *= rand(0.6, 0.85);
+          T.vy = -Math.max(T.vy * 0.55, 300 * Math.pow(0.6, T.hops)) * rand(0.85, 1.3); // the spin's bumps eat his fall, so bounce on regardless
+          if (chance(0.15)) T.vy *= 1.35; // a big bonk now and then
+          T.w = d * clamp(Math.abs(T.vx) / 40, 4, 14) * rand(0.7, 1.4);
+          if (chance(0.25)) T.w *= -0.7; // knocked spinning the other way
           if (Math.abs(T.vx) < 100 || T.hops > T.max) {
             // Down for the count: settles onto his back or front, whichever is nearer
             const r = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
@@ -1804,7 +1940,7 @@
       T.vx *= Math.max(0, 1 - 8 * dt);
       s.x = clamp(s.x + T.vx * dt, ...bounds(p));
       Q = T.Q = mixPose(RAG, SPLAT, k);
-      if (T.T >= 0.3) { T.phase = "lie"; T.T = 0; T.lieFor = rand(0.6, 0.9); if (chance(0.5)) say(pick(["ugh", "...", "ow"]), 0.9); }
+      if (T.T >= 0.3) { T.phase = "lie"; T.T = 0; T.lieFor = rand(0.6, 1.2); if (chance(0.55)) say(pick(["ugh", "...", "ow", "i'm ok", "x_x"]), 0.9); }
     } else if (T.phase === "lie") {
       Q = T.Q = SPLAT;
       if (T.T >= T.lieFor) { T.phase = "up"; T.T = 0; }
@@ -2148,9 +2284,9 @@
         const T = s.tb;
         if (!T || T.phase === "flop") {
           // Limbs flung about, trailing the spin
-          const j = (a, b) => 0.35 * Math.sin(t * a + b);
-          P.legs = RAG.legs.map(([th, b], i) => [th + j(11 + i * 3, i), Math.max(0, b + j(9 + i * 2, 2 + i))]);
-          P.arms = RAG.arms.map(([u, f], i) => [u + j(13 + i * 4, 1 + i), f + j(8 + i * 3, i)]);
+          const fl = (T && T.fl) || [1, 1, 0, 0.35], j = (a, b) => fl[3] * Math.sin(t * a + b + fl[2]);
+          P.legs = RAG.legs.map(([th, b], i) => [th + j((11 + i * 3) * fl[0], i), Math.max(0, b + j((9 + i * 2) * fl[1], 2 + i))]);
+          P.arms = RAG.arms.map(([u, f], i) => [u + j((13 + i * 4) * fl[1], 1 + i), f + j((8 + i * 3) * fl[0], i)]);
           P.lean = RAG.lean;
         } else {
           P.legs = T.Q.legs.map((l) => [...l]);
@@ -3147,6 +3283,7 @@
     s.plat = null;
     s.target = null;
     s.intent = null;
+    s.goal = null;
     s.sleep = false;
     s.overBox = false;
     s.follow = false;
@@ -3220,6 +3357,19 @@
   addEventListener("click", (e) => {
     if (justDragged) { e.preventDefault(); e.stopPropagation(); }
   }, true);
+
+  // Click (or tap) a line of text to send him there
+  addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || reduce || hit(e.clientX, e.clientY)) return;
+    if (e.target.closest && e.target.closest("a, button, input, textarea, select, summary, label, .toybox")) return;
+    if (String(getSelection())) return;
+    const at = clickedLine(e.clientX + scrollX, e.clientY + scrollY);
+    if (!at) return;
+    if (at.x == null) return; // no room to stand there
+    s.goal = { p: at.p, x: at.x, until: s.t + 40, steps: 0 };
+    if (s.plat && chance(0.3)) say(pick(["on it", "ok!", "coming"]), 0.7);
+    wake();
+  });
 
   // Touch: only block scrolling while holding him
   addEventListener("touchstart", (e) => {
