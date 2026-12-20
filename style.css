@@ -44,7 +44,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .toybox:hover .knob { background: #f03d32; }
 .toybox:active .knob { transform: translateY(1.5px); box-shadow: 0 0 0 #96190f; }
 .toybox:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
-.toybox.hint { animation: hint 1.2s ease-in-out 2; transform-origin: 50% 100%; }
+.toybox.hint { animation: hint 1.2s ease-in-out 3; transform-origin: 50% 100%; }
 .toybox.thump { animation: thump .35s ease-out; transform-origin: 50% 100%; }
 @keyframes hint {
   0%, 55%, 100% { transform: none; }

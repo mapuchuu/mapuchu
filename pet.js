@@ -776,6 +776,8 @@
     ctx.stroke();
     ctx.restore();
   }
+  // Where the rope ties on: the far side of the hook's eye
+  const eyeOf = (x, y, a) => [x + 8.7 * Math.sin(a), y - 8.7 * Math.cos(a)];
   function rope(pts) {
     ctx.save();
     ctx.strokeStyle = ink;
@@ -795,17 +797,17 @@
     const climbing = s.mode === "hook" && h.ph === "rope";
     const hanging = s.mode === "climb" && s.cl && s.cl.hook;
     if (!climbing && !hanging) return;
-    const A = h.A;
+    const A = h.A, [ex, ey] = eyeOf(A.x, A.y, Math.PI);
     if (climbing) {
       // Taut above his hands; the end he's climbed past dangles below
       const G = h.G, sn = Math.sin(h.phi), cs = Math.cos(h.phi), tail = Math.min(34, h.L0 - h.L + 8);
-      rope([[A.x + s.dir * 1.5, A.y], [G.x, G.y], [G.x + sn * tail * 0.5, G.y + cs * tail * 0.5], [G.x + sn * tail * 0.3 + Math.sin(s.t * 3) * 1.5, G.y + tail]]);
+      rope([[ex, ey], [G.x, G.y], [G.x + sn * tail * 0.5, G.y + cs * tail * 0.5], [G.x + sn * tail * 0.3 + Math.sin(s.t * 3) * 1.5, G.y + tail]]);
     } else {
       const fade = s.cl.ph === "stand" ? 1 - s.cl.k : 1;
       if (fade <= 0) return;
       ctx.save();
       ctx.globalAlpha = fade;
-      rope([[A.x, A.y], [A.x - s.cl.e * 2 + Math.sin(s.t * 3), A.y + 30]]);
+      rope([[ex, ey], [A.x - s.cl.e * 2 + Math.sin(s.t * 3), A.y + 30]]);
       ctx.restore();
     }
     drawHook(A.x, A.y, Math.PI);
@@ -814,18 +816,18 @@
   function drawHookFront() {
     const h = s.hk;
     if (!h || s.mode !== "hook" || h.ph === "rope" || !s.hands) return;
-    const k = hookAt(), hand = s.hands[0];
-    if (h.ph === "spin") rope([hand, [k.x, k.y]]);
+    const k = hookAt(), hand = s.hands[0], [ex, ey] = eyeOf(k.x, k.y, k.a);
+    if (h.ph === "spin") rope([hand, [ex, ey]]);
     else if (h.ph === "throw") {
       // The rope pays out behind the hook in a loose curve
-      const mx = (hand[0] + k.x) / 2, my = (hand[1] + k.y) / 2 + 14;
+      const mx = (hand[0] + ex) / 2, my = (hand[1] + ey) / 2 + 14;
       const pts = [];
       for (let i = 0; i <= 8; i++) {
         const t = i / 8, u = 1 - t;
-        pts.push([u * u * hand[0] + 2 * u * t * mx + t * t * k.x, u * u * hand[1] + 2 * u * t * my + t * t * k.y]);
+        pts.push([u * u * hand[0] + 2 * u * t * mx + t * t * ex, u * u * hand[1] + 2 * u * t * my + t * t * ey]);
       }
       rope(pts);
-    } else rope([s.hands[1], hand, [k.x, k.y]]);
+    } else rope([s.hands[1], hand, [ex, ey]]);
     drawHook(k.x, k.y, k.a);
   }
 
@@ -2014,7 +2016,17 @@
   }
 
   // ---- Poses ----
-  const wave = (t) => [1.85 + 0.12 * Math.sin(t * 13), 0.75 + 0.5 * Math.sin(t * 13)];
+  // Waving: hand up beside his head at the highest spot it can reach that's
+  // still clear of his big head, elbow out, the hand going side to side
+  function waveArm(P, t) {
+    const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
+    const L = (UPPER + FORE) * 0.93, hx = P.head[0] - 0.4, hy = -HEAD_Y, clear = HEAD_R + 3;
+    let a = 2.7;
+    for (; a > 1.3; a -= 0.05) if (Math.hypot(sx + L * Math.sin(a) - hx, sy + L * Math.cos(a) - hy) > clear) break;
+    a += 0.22 * Math.sin(t * 13) - 0.1;
+    P.arms = [reach(sx, sy, sx + L * Math.sin(a), sy + L * Math.cos(a), UPPER, FORE, false), [-0.12, 0.15]];
+    P.head = [P.head[0] - 0.4, P.head[1]];
+  }
   const smooth = (k) => k * k * (3 - 2 * k);
   const mix = (a, b, k) => a.map(([x, y], i) => [x + (b[i][0] - x) * k, y + (b[i][1] - y) * k]);
   // legs: [thigh angle, knee bend]; arms: [upper angle, elbow bend].
@@ -2172,7 +2184,7 @@
           P.lean = 0.02 - 0.14 * e;
           P.head = [-0.6 * e, -0.4 * e];
         } else if (s.kind === "wave") {
-          P.arms = [wave(t), [-0.12, 0.15]];
+          waveArm(P, t);
         } else if (s.kind === "read") {
           // Head down over the letters, hand on chin
           P.head = [0.9, 1.1];
@@ -2380,8 +2392,8 @@
         break;
       case "perch": {
         // Standing on the rim, waving goodbye
-        P.arms = [wave(t), [-0.12, 0.15]];
         P.head = [0, 0];
+        waveArm(P, t);
         break;
       }
       case "sit": {
