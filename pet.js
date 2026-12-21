@@ -517,7 +517,7 @@
     // Going down, the climb starts where he'll land and ends where he stands now
     const x0 = c.down ? c.xs : s.x, y0 = c.down ? surface(c.p, c.xs) - LEG : s.y;
     const endX = c.down ? s.x : edge - e * 12;
-    const hang = { x: edge + e * (GRIP[0] - 1.5), y: hy - GRIP[1] }; // hands on the corner, as at the top of a rope
+    const hang = { x: edge + e * (HANG[0] - 1.5), y: hy - HANG[1] }; // hands on the corner, arms up past his head
     const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
     const tail = (t) => [
       K(t + 0.38, edge + e * 1, hy + 3, 0.4, "pull"), // chest up to the letters, head clear above them
@@ -526,7 +526,7 @@
     ];
     c.keys = y0 > hang.y + 1
       // Too high to reach: crouch, jump, hang for a moment
-      ? [K(0, x0, y0, 0.02), K(0.14, x0, y0 + 3, 0.15, "crouch"), K(0.36, hang.x, hang.y, -0.12, "hop"), K(0.64, hang.x, hang.y, -0.12, "hang"), ...tail(0.64)]
+      ? [K(0, x0, y0, 0.02), K(0.14, x0, y0 + 3, 0.15, "crouch"), K(0.36, hang.x, hang.y, HANG_LEAN, "hop"), K(0.64, hang.x, hang.y, HANG_LEAN, "hang"), ...tail(0.64)]
       // Low ledge: reach up and scramble straight over
       : [K(0, x0, y0, 0.02), K(0.22, x0, y0, 0.1, "reach"), ...tail(0.22)];
     c.T = c.keys[c.keys.length - 1].t;
@@ -637,10 +637,24 @@
   // He whirls a little hook overhead, throws it onto a line well above him,
   // tugs to check it holds, then climbs the rope hand over hand, swinging a
   // bit, and pulls himself up over the letters like any other climb.
-  // Hands on the rope, from the hip (facing right): where the ledge climb hangs
-  // from too. Out beside his cheek, elbows bent forward under his chin, so his
-  // arms go round the big head instead of up across his face.
-  const GRIP = [9, -14.5];
+  // Climbing, his hands hold on out beside his face, never across it. A hand
+  // reaching high takes its arm up behind his face to beside his temple; a
+  // hand down at his jaw pulls with the elbow forward, in front.
+  // GRIP: the middle of his hands on the rope, from the hip (facing right).
+  // On the rope his whole body tips by ROPE_TILT so his weight hangs under
+  // his hands: hips just behind the rope, head back away from it, feet
+  // clamped on it below.
+  // HANG: his hands on the corner of a ledge. His hips hang just out from
+  // the corner and he leans back from it, so his face clears the letters.
+  const GRIP = [9, -19], HANG = [3.5, -19.5], HANG_LEAN = -0.35;
+  const ROPE_TILT = Math.atan2(GRIP[0], -GRIP[1]) * 0.8;
+  // How far an arm's root rides up behind his face for a hand that high
+  // above his shoulder. The face hides it, so he just looks like he's reaching.
+  const armLift = (sy, ty) => clamp(sy - ty - 5, 0, 8) * 0.9;
+  function handTo(lean, sx, sy, tx, ty, back, high = true) {
+    const l = high ? armLift(sy, ty) : 0;
+    return [reach(sx + Math.sin(lean) * l, sy - Math.cos(lean) * l, tx, ty, UPPER, FORE, back), l];
+  }
   const HOOK_SPIN = 1.3, HOOK_TUG = 0.6;
   function tryHook() {
     const cur = s.plat;
@@ -706,7 +720,7 @@
         const ax = h.A.x + s.dir * 1.5; // where his hands end up: just past the hook
         h.L = Math.max(4, Math.hypot(gx - ax, gy - h.A.y));
         h.phi = Math.atan2(gx - ax, gy - h.A.y);
-        h.pw = 0; h.c = 0; h.L0 = h.L;
+        h.pw = 0; h.c = 0; h.L0 = h.L; h.tw = 0;
         h.ph = "rope";
         s.plat = null;
         hookBody();
@@ -717,8 +731,9 @@
     // Climbing: hand over hand, quick pulls with a pause between, while the
     // swing dies down (faster the shorter the rope gets)
     h.c += dt * 2 * Math.PI * 2.2;
+    h.tw = Math.min(1, h.tw + dt * 4); // tips back under his hands as the rope takes his weight
     h.L = Math.max(1, h.L - (s.goal ? 320 : 210) * Math.max(0, Math.sin(h.c)) * dt); // quicker when he's headed somewhere
-    const damp = 1.4 + 40 / h.L;
+    const damp = 0.45 + 10 / h.L; // the swing from jumping on dies away over a few swings
     h.pw += (-(G / h.L) * Math.sin(h.phi) - damp * h.pw) * dt;
     h.phi += h.pw * dt;
     if (h.L < 30) h.phi *= Math.max(0, 1 - dt * 6);
@@ -729,7 +744,7 @@
   function hookBody() {
     const h = s.hk, sn = Math.sin(h.phi), cs = Math.cos(h.phi);
     h.G = { x: h.A.x + s.dir * 1.5 + h.L * sn, y: h.A.y + h.L * cs };
-    s.rot = -h.phi;
+    s.rot = -h.phi - s.dir * ROPE_TILT * h.tw * (1 + 0.12 * Math.sin(h.c)); // sways a little with each pull
     const c = Math.cos(s.rot), si = Math.sin(s.rot), gx = s.dir * GRIP[0], gy = GRIP[1];
     s.x = h.G.x - (gx * c - gy * si);
     s.y = h.G.y - (gx * si + gy * c);
@@ -737,11 +752,11 @@
   // At the top of the rope: the rest is the ledge climb, from the hang
   function toLedge() {
     const h = s.hk, e = -s.dir, edge = h.A.x, hy = h.A.y, p = h.p;
-    const hang = { x: edge + e * (GRIP[0] - 1.5), y: hy - GRIP[1] }, endX = edge - e * 12;
+    const hang = { x: edge + e * (HANG[0] - 1.5), y: hy - HANG[1] }, endX = edge - e * 12;
     const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
     s.rot = 0;
     s.cl = { p, e, edge, xs: s.x, hy, hook: true, keys: [
-      K(0, s.x, s.y, -0.1), K(0.15, hang.x, hang.y, -0.12, "hang"),
+      K(0, s.x, s.y, -ROPE_TILT), K(0.15, hang.x, hang.y, HANG_LEAN, "hang"),
       K(0.53, edge + e * 1, hy + 3, 0.4, "pull"),
       K(0.83, edge - e * 4, hy - 6, 0.5, "mantle"),
       K(1.15, endX, surface(p, endX) - LEG, 0.02, "stand"),
@@ -801,8 +816,8 @@
     if (!climbing && !hanging) return;
     const A = h.A, [ex, ey] = eyeOf(A.x, A.y, Math.PI);
     if (climbing) {
-      // Taut above his hands; the end he's climbed past dangles below
-      const G = h.G, sn = Math.sin(h.phi), cs = Math.cos(h.phi), tail = Math.min(34, h.L0 - h.L + 8);
+      // Taut above his hands; below them it runs on down between his feet
+      const G = h.G, sn = Math.sin(h.phi), cs = Math.cos(h.phi), tail = Math.min(44, h.L0 - h.L + 34); // always on down past his feet
       rope([[ex, ey], [G.x, G.y], [G.x + sn * tail * 0.5, G.y + cs * tail * 0.5], [G.x + sn * tail * 0.3 + Math.sin(s.t * 3) * 1.5, G.y + tail]]);
     } else {
       const fade = s.cl.ph === "stand" ? 1 - s.cl.k : 1;
@@ -2117,21 +2132,26 @@
         const gx = c.edge - c.e * (ph === "mantle" ? 1.5 + 5.5 * smooth(k) : ph === "stand" ? 7 : 1.5);
         const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
         const tx = (gx - s.x) * s.dir, ty = c.hy - s.y;
-        // Hanging, elbows forward under his chin; pressing up over the
-        // letters, elbows back. The pull turns one into the other.
-        const arm = (o, back) => reach(sx, sy, tx + o, ty, UPPER, FORE, back);
-        const fwd = [arm(0, false), arm(-2.5, false)];
-        P.arms = ph === "mantle" || ph === "stand" ? [arm(0, true), arm(-2.5, true)] : ph === "pull" ? mixAngles(fwd, [arm(0, true), arm(-2.5, true)], smooth(k)) : fwd;
+        // Hanging, elbows forward, his arms in front of his leaned-back face;
+        // pressing up over the letters, elbows back
+        const arm = (o, back) => handTo(P.lean, sx, sy, tx + o, ty, back, false);
+        const two = (back) => { const a = arm(0, back), b = arm(-2.5, back); P.lift = [a[1], b[1]]; return [a[0], b[0]]; };
+        if (ph === "mantle" || ph === "stand") P.arms = two(true);
+        else if (ph === "pull") P.arms = mixAngles(two(false), two(true), smooth(k));
+        else P.arms = two(false);
         const swing = Math.sin(s.t * 8);
         if (ph === "crouch") {
           P.legs = mix(stand.legs, [[0.6, 1.2], [0.45, 1.0]], smooth(k));
           P.arms = mix(stand.arms, [[-0.7, 0.4], [-0.9, 0.4]], smooth(k));
+          P.lift = null;
         } else if (ph === "reach") {
+          P.lift = P.lift.map((l) => l * smooth(k));
           P.legs = mix(stand.legs, [[0.25, 0.5], [-0.05, 0.1]], smooth(k));
           P.arms = mix(stand.arms, P.arms, smooth(k));
         } else if (ph === "hop") {
           P.legs = [[0.1, 0.15], [-0.2, 0.25]];
           P.arms = mix([[-0.6, 0.3], [-0.8, 0.3]], P.arms, smooth(clamp(k * 1.5, 0, 1)));
+          P.lift = P.lift.map((l) => l * smooth(clamp(k * 1.5, 0, 1)));
         } else if (ph === "hang") {
           P.legs = [[0.15 + 0.15 * swing, 0.25], [-0.05 + 0.12 * Math.sin(s.t * 8 + 1), 0.35]];
         } else if (ph === "pull") {
@@ -2158,9 +2178,15 @@
           P.ground = false;
           P.lean = 0;
           P.head = [0.6, 0.2];
+          // Hand over hand: one reaches up past his head as the other pulls down to his jaw
           const sy = -SHOULDER, k = Math.sin(h.c), [gx, gy] = GRIP;
-          P.arms = [reach(0, sy, gx, gy - 2 * k, UPPER, FORE, false), reach(0, sy, gx, gy + 2 * k, UPPER, FORE, false)];
-          P.legs = [[0.55 + 0.3 * Math.sin(h.c), 1.2], [0.15 + 0.2 * Math.cos(h.c), 0.7]];
+          const a = handTo(0, 0, sy, gx, gy - 6 * k, false), b = handTo(0, 0, sy, gx, gy + 6 * k, false);
+          P.arms = [a[0], b[0]];
+          P.lift = [a[1], b[1]];
+          // Knees up in front of the rope, feet clamped on it below him; the
+          // knees come up further as he pulls, like an inchworm
+          const q = 0.5 + 0.5 * k;
+          P.legs = [[0.6 + 0.2 * q, 1.5 + 0.3 * q], [0.3 + 0.15 * q, 1.0 + 0.3 * q]];
           break;
         }
         P.legs = [[0.28, 0.2], [-0.22, 0.12]];
@@ -2793,6 +2819,8 @@
     P.lean = B.lean + (P.lean - B.lean) * k;
     P.head = [B.head[0] + (P.head[0] - B.head[0]) * k, B.head[1] + (P.head[1] - B.head[1]) * k];
     P.dy = B.dy + (P.dy - B.dy) * k;
+    const bl = B.lift || [0, 0], pl = P.lift || [0, 0];
+    P.lift = pl.map((l, i) => bl[i] + (l - bl[i]) * k);
   }
 
   // ---- Face photos ----
@@ -3037,14 +3065,15 @@
 
     // Arms go behind the big head, except when his hands are meant to be at
     // it (scratching, chin in hand), swinging from the cursor, or working the
-    // hook. Climbing, they run up behind his face to hands beside it.
+    // hook. Climbing, a high hand's arm starts higher up, out of sight.
     const shx = sl * SHOULDER, shy = -cl * SHOULDER;
+    const root = (i) => { const l = (P.lift && P.lift[i]) || 0; return [shx + sl * l, shy - cl * l]; };
     const arms = () => {
       ctx.lineWidth = 2;
       ctx.beginPath();
-      for (const [u, f] of P.arms) {
-        const ex = shx + UPPER * Math.sin(u), ey = shy + UPPER * Math.cos(u);
-        ctx.moveTo(shx, shy);
+      for (const [i, [u, f]] of P.arms.entries()) {
+        const [rx, ry] = root(i), ex = rx + UPPER * Math.sin(u), ey = ry + UPPER * Math.cos(u);
+        ctx.moveTo(rx, ry);
         ctx.lineTo(ex, ey);
         ctx.lineTo(ex + FORE * Math.sin(u + f), ey + FORE * Math.cos(u + f));
       }
@@ -3082,8 +3111,8 @@
     drawProps(P, shx, shy, LEG - P.dy);
     // Where his hands are on the page (the hook's rope runs from them)
     const m0 = ctx.getTransform();
-    s.hands = P.arms.map(([u, f]) => {
-      const ex = shx + UPPER * Math.sin(u), ey = shy + UPPER * Math.cos(u);
+    s.hands = P.arms.map(([u, f], i) => {
+      const [rx, ry] = root(i), ex = rx + UPPER * Math.sin(u), ey = ry + UPPER * Math.cos(u);
       const q = m0.transformPoint(new DOMPoint(ex + FORE * Math.sin(u + f), ey + FORE * Math.cos(u + f)));
       return [q.x / dpr + VX, q.y / dpr + VY];
     });
