@@ -517,8 +517,7 @@
     // Going down, the climb starts where he'll land and ends where he stands now
     const x0 = c.down ? c.xs : s.x, y0 = c.down ? surface(c.p, c.xs) - LEG : s.y;
     const endX = c.down ? s.x : edge - e * 12;
-    const L = UPPER + FORE; // arms straight up to the corner at about 45 degrees
-    const hang = { x: edge + e * (0.735 * L - 3.85), y: hy + 0.71 * L + 9.2 };
+    const hang = { x: edge + e * (GRIP[0] - 1.5), y: hy - GRIP[1] }; // hands on the corner, as at the top of a rope
     const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
     const tail = (t) => [
       K(t + 0.38, edge + e * 1, hy + 3, 0.4, "pull"), // chest up to the letters, head clear above them
@@ -527,7 +526,7 @@
     ];
     c.keys = y0 > hang.y + 1
       // Too high to reach: crouch, jump, hang for a moment
-      ? [K(0, x0, y0, 0.02), K(0.14, x0, y0 + 3, 0.15, "crouch"), K(0.36, hang.x, hang.y, -0.25, "hop"), K(0.64, hang.x, hang.y, -0.25, "hang"), ...tail(0.64)]
+      ? [K(0, x0, y0, 0.02), K(0.14, x0, y0 + 3, 0.15, "crouch"), K(0.36, hang.x, hang.y, -0.12, "hop"), K(0.64, hang.x, hang.y, -0.12, "hang"), ...tail(0.64)]
       // Low ledge: reach up and scramble straight over
       : [K(0, x0, y0, 0.02), K(0.22, x0, y0, 0.1, "reach"), ...tail(0.22)];
     c.T = c.keys[c.keys.length - 1].t;
@@ -638,7 +637,10 @@
   // He whirls a little hook overhead, throws it onto a line well above him,
   // tugs to check it holds, then climbs the rope hand over hand, swinging a
   // bit, and pulls himself up over the letters like any other climb.
-  const GRIP = [7.2, -18.4]; // hands on the rope, from the hip (facing right): where the ledge climb hangs from
+  // Hands on the rope, from the hip (facing right): where the ledge climb hangs
+  // from too. Out beside his cheek, elbows bent forward under his chin, so his
+  // arms go round the big head instead of up across his face.
+  const GRIP = [9, -14.5];
   const HOOK_SPIN = 1.3, HOOK_TUG = 0.6;
   function tryHook() {
     const cur = s.plat;
@@ -734,12 +736,12 @@
   }
   // At the top of the rope: the rest is the ledge climb, from the hang
   function toLedge() {
-    const h = s.hk, e = -s.dir, edge = h.A.x, hy = h.A.y, p = h.p, L = UPPER + FORE;
-    const hang = { x: edge + e * (0.735 * L - 3.85), y: hy + 0.71 * L + 9.2 }, endX = edge - e * 12;
+    const h = s.hk, e = -s.dir, edge = h.A.x, hy = h.A.y, p = h.p;
+    const hang = { x: edge + e * (GRIP[0] - 1.5), y: hy - GRIP[1] }, endX = edge - e * 12;
     const K = (t, x, y, lean, ph) => ({ t, x, y, lean, ph });
     s.rot = 0;
     s.cl = { p, e, edge, xs: s.x, hy, hook: true, keys: [
-      K(0, s.x, s.y, -0.1), K(0.15, hang.x, hang.y, -0.25, "hang"),
+      K(0, s.x, s.y, -0.1), K(0.15, hang.x, hang.y, -0.12, "hang"),
       K(0.53, edge + e * 1, hy + 3, 0.4, "pull"),
       K(0.83, edge - e * 4, hy - 6, 0.5, "mantle"),
       K(1.15, endX, surface(p, endX) - LEG, 0.02, "stand"),
@@ -2029,6 +2031,9 @@
   }
   const smooth = (k) => k * k * (3 - 2 * k);
   const mix = (a, b, k) => a.map(([x, y], i) => [x + (b[i][0] - x) * k, y + (b[i][1] - y) * k]);
+  // The same, the short way round for each angle
+  const wrap = (d) => d - 2 * Math.PI * Math.round(d / (2 * Math.PI));
+  const mixAngles = (a, b, k) => a.map(([x, y], i) => [x + wrap(b[i][0] - x) * k, y + wrap(b[i][1] - y) * k]);
   // legs: [thigh angle, knee bend]; arms: [upper angle, elbow bend].
   // Angles are from straight down; positive points the way he faces.
   function pose() {
@@ -2112,8 +2117,11 @@
         const gx = c.edge - c.e * (ph === "mantle" ? 1.5 + 5.5 * smooth(k) : ph === "stand" ? 7 : 1.5);
         const sx = Math.sin(P.lean) * SHOULDER, sy = -Math.cos(P.lean) * SHOULDER;
         const tx = (gx - s.x) * s.dir, ty = c.hy - s.y;
-        const arm = (o) => reach(sx, sy, tx + o, ty, UPPER, FORE, true);
-        P.arms = [arm(0), arm(-2.5)];
+        // Hanging, elbows forward under his chin; pressing up over the
+        // letters, elbows back. The pull turns one into the other.
+        const arm = (o, back) => reach(sx, sy, tx + o, ty, UPPER, FORE, back);
+        const fwd = [arm(0, false), arm(-2.5, false)];
+        P.arms = ph === "mantle" || ph === "stand" ? [arm(0, true), arm(-2.5, true)] : ph === "pull" ? mixAngles(fwd, [arm(0, true), arm(-2.5, true)], smooth(k)) : fwd;
         const swing = Math.sin(s.t * 8);
         if (ph === "crouch") {
           P.legs = mix(stand.legs, [[0.6, 1.2], [0.45, 1.0]], smooth(k));
@@ -2151,7 +2159,7 @@
           P.lean = 0;
           P.head = [0.6, 0.2];
           const sy = -SHOULDER, k = Math.sin(h.c), [gx, gy] = GRIP;
-          P.arms = [reach(0, sy, gx, gy - 3 * k, UPPER, FORE, true), reach(0, sy, gx - 0.5, gy + 3 * k, UPPER, FORE, true)];
+          P.arms = [reach(0, sy, gx, gy - 2 * k, UPPER, FORE, false), reach(0, sy, gx, gy + 2 * k, UPPER, FORE, false)];
           P.legs = [[0.55 + 0.3 * Math.sin(h.c), 1.2], [0.15 + 0.2 * Math.cos(h.c), 0.7]];
           break;
         }
@@ -3028,7 +3036,8 @@
     ctx.stroke();
 
     // Arms go behind the big head, except when his hands are meant to be at
-    // it (scratching, chin in hand) or holding on to something above him
+    // it (scratching, chin in hand), swinging from the cursor, or working the
+    // hook. Climbing, they run up behind his face to hands beside it.
     const shx = sl * SHOULDER, shy = -cl * SHOULDER;
     const arms = () => {
       ctx.lineWidth = 2;
@@ -3041,7 +3050,7 @@
       }
       ctx.stroke();
     };
-    const gripping = s.mode === "climb" || s.mode === "hang" || s.mode === "hook" || (s.mode === "idle" && ["scratch", "read", "sneeze"].includes(s.kind));
+    const gripping = s.mode === "hang" || (s.mode === "hook" && s.hk && s.hk.ph !== "rope") || (s.mode === "idle" && ["scratch", "read", "sneeze"].includes(s.kind));
     if (!gripping) arms();
 
     const hx = sl * HEAD_Y + P.head[0], hy = -cl * HEAD_Y + P.head[1];
