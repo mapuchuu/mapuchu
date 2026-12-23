@@ -44,7 +44,20 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .toybox:hover .knob { background: #f03d32; }
 .toybox:active .knob { transform: translateY(1.5px); box-shadow: 0 0 0 #96190f; }
 .toybox:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
-.toybox.hint { animation: hint 1.2s ease-in-out 3; transform-origin: 50% 100%; }
+.toybox .box-art { position: absolute; inset: 4px 0 0; transform-origin: bottom; }
+.toybox.hint .box-art {
+  animation: box-spin .84s ease-in-out, hint 1.2s ease-in-out .96s 3;
+}
+@keyframes box-spin {
+  0% { transform-origin: center; translate: 0 0; transform: rotate(0deg) scale(1); }
+  16% { translate: 0 2px; transform: rotate(-12deg) scale(1.12, .82); animation-timing-function: ease-out; }
+  25% { transform: rotate(14deg) scale(.96, 1.06); animation-timing-function: linear; }
+  44% { translate: 0 -17px; animation-timing-function: ease-in; }
+  73% { translate: 0 0; transform: rotate(360deg) scale(1); }
+  80% { translate: 0 2px; transform: rotate(360deg) scale(1.13, .83); }
+  91% { translate: 0 -1px; transform: rotate(360deg) scale(.96, 1.06); }
+  100% { transform-origin: center; translate: 0 0; transform: rotate(360deg) scale(1); }
+}
 .toybox.thump { animation: thump .35s ease-out; transform-origin: 50% 100%; }
 @keyframes hint {
   0%, 55%, 100% { transform: none; }

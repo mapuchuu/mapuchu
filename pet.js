@@ -1419,10 +1419,23 @@
     }, 90);
   }
 
-  // A little wiggle after the page loads, to show the box does something
+  // Spin once, then wiggle three times unless the visitor already clicked.
   if (!reduce) {
-    setTimeout(() => { if (s.mode === "boxed" && !busy) box.classList.add("hint"); }, 900);
-    box.addEventListener("animationend", () => box.classList.remove("hint", "thump"));
+    let hintTimer;
+    const scheduleHint = () => {
+      hintTimer = setTimeout(() => {
+        if (s.mode === "boxed" && !busy) box.classList.add("hint");
+      }, 1000);
+    };
+    if (document.readyState === "complete") scheduleHint();
+    else window.addEventListener("load", scheduleHint, { once: true });
+    box.addEventListener("click", () => {
+      window.removeEventListener("load", scheduleHint);
+      clearTimeout(hintTimer);
+    }, { once: true });
+    box.addEventListener("animationend", ({ animationName }) => {
+      if (animationName === "hint" || animationName === "thump") box.classList.remove(animationName);
+    });
   }
 
   const seeCode = document.querySelector(".seecode");
