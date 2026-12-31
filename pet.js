@@ -276,14 +276,14 @@
 
   // ---- State ----
   const s = {
-    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | perch | tele | cartwheel | climb | hook | skid | slide | tumble | stumble
+    mode: "boxed", // boxed | spring | walk | idle | sit | crouch | air | land | dizzy | held | hang | jet | perch | tele | cartwheel | climb | hook | skid | slide | tumble | stumble
     x: 0, y: 0, vx: 0, vy: 0, dir: 1,
     t: 0, p: 0, timer: 0, modeT: 0,
     rot: 0, w: 0, overBox: false, ax: 0, mortarT: 0, aimedT: 0, clickT: 0, follow: false,
     plat: null, target: null, intent: null, after: null, launch: null,
     kind: "stand", sleep: false, impact: 0,
     bubble: null, bubbleT: 0, blinkT: 3,
-    heldT: 0, sweatT: 0, limp: false,
+    loose: false, heldT: 0, sweatT: 0, limp: false,
     lastMove: 0, lastNotice: -99, lastGrab: -99,
     spin: 0, spinDir: 1, hangT: 0, goingHome: false,
     run: false, dashT: 0, skidA: 0, cartPiv: 0, cl: null, mortarAt: 0, zone: null, nextRemark: 4, hatT: -9, hatEnd: -9, fishing: false, lookAt: null, gaze: 0, watchUntil: 0, watchNext: 0, ikH: 0, ikT: 0, ikG: null, ikV: null, sneezed: false, pvx: 0, pvy: 0, px: 0, py: 0,
@@ -570,6 +570,91 @@
     });
     const [a1, a2] = (opts[0][2] < opts[1][2]) === back ? opts[0] : opts[1];
     return [a1, a2 - a1];
+  }
+
+  // A release counts once, regardless of how many times he hits the ground.
+  // Start the escape clock only once he's back on his feet.
+  const HARD_THROW = 430;
+  let throws = [], startled = false, escape = null, hiding = false;
+  function thrown(speed) {
+    const now = performance.now();
+    throws = throws.filter(t => now - t < 20000);
+    throws.push(now);
+    startled = true;
+    s.bubble = null;
+    // A fast flick may finish between two animation frames. Release at the
+    // actual pointer position, retaining the angle of the dangling body.
+    s.x = ptr.sx + scrollX - HEAD_Y * Math.sin(s.rot);
+    s.y = Math.min(floor.y - LEG, ptr.sy + scrollY + HEAD_Y * Math.cos(s.rot));
+    s.loose = true;
+    const dir = Math.abs(s.vx) > 50 ? Math.sign(s.vx) : s.dir;
+    s.w = clamp(s.w * .35 + dir * (5 + speed / 110), -21, 21);
+    resetWaist();
+  }
+
+  function startEscape() {
+    startled = false;
+    s.impact = 0;
+    s.intent = s.goal = s.lookAt = null;
+    const home = throws.length >= 3;
+    escape = { home, until: s.t + 6, pause: s.t + .32, dash: s.t + 1.45, jump: 0 };
+    s.dir = Math.sign(ptr.sx + scrollX - s.x) || -s.dir;
+    idle("look", Infinity);
+  }
+
+  // Pick a nearby visible line that buys some space. A cornered runner
+  // can vault back over the pointer rather than jitter against an edge.
+  function dodge(px, py) {
+    let best, score = Math.hypot(s.x - px, s.y - py) + 14;
+    for (const p of plats) {
+      if (p === s.plat || p.r - p.l < 28 || Math.abs(p.y - s.y) > 105 ||
+          p.y < scrollY + 45 || p.y > scrollY + innerHeight - 8) continue;
+      for (const dir of [s.dir, -s.dir]) {
+        const x = clamp(s.x + dir * 100, p.l + 10, p.r - 10);
+        if (Math.abs(x - s.x) > 135 || !roomy(p, x)) continue;
+        const y = surface(p, x) - LEG;
+        const value = Math.hypot(x - px, y - py) - .22 * Math.abs(y - s.y);
+        if (value > score) { best = { x, y, p }; score = value; }
+      }
+    }
+    if (!best) return false;
+    escape.jump = s.t + .85;
+    const dy = best.y - s.y;
+    const T = Math.sqrt(2 * (24 + Math.max(0, -dy)) / G) + Math.sqrt(2 * (24 + Math.max(0, dy)) / G);
+    jumpTo(best.x, best.y, T, best.p);
+    return true;
+  }
+
+  function evade(dt) {
+    const e = escape, px = ptr.sx + scrollX, py = ptr.sy + scrollY + HEAD_Y;
+    const dx = s.x - px, near = ptr.mouse && Math.hypot(dx, s.y - py) < 125;
+    if (s.t < e.pause) return;
+    const [lo, hi] = bounds(s.plat);
+    const toward = e.home ? boxGeom().cx - s.x : dx;
+    const keepRunning = s.run && !near && !e.home;
+    const dir = keepRunning ? s.dir : Math.abs(toward) > 8 ? Math.sign(toward) : s.run ? s.dir : -s.dir;
+    const room = dir > 0 ? hi - s.x : s.x - lo;
+    if (e.home && (room < 6 || Math.abs(toward) < 10 || s.t > e.pause + .55)) {
+      hiding = true;
+      putBack();
+      return;
+    }
+    if (s.t >= e.until) {
+      escape = null;
+      afterLanding();
+      return;
+    }
+    if (near) e.dash = Math.max(e.dash, s.t + .65);
+    if (!e.home && (s.t >= e.dash || room < 6)) {
+      if (room < 6 && (near || s.t < e.dash) && s.t >= e.jump && dodge(px, py)) return;
+      if (s.run) idle("look", Infinity);
+      s.dir = Math.sign(-dx) || s.dir;
+      return;
+    }
+    if (!s.run || dir !== s.dir) run(dir);
+    const distance = gaitSpeed() * dt;
+    s.x = clamp(s.x + s.dir * distance, lo, hi);
+    s.p += Math.PI * distance / 20;
   }
 
   // ---- Sprint: a burst of speed, then a skid and a wobble at the end of the line ----
@@ -1108,6 +1193,10 @@
       // Toward it sideways, and a touch more when it's up high
       if (d > 4) target = clamp((dx / d) * (0.2 + 0.1 * Math.max(0, -dy / d)), -0.26, 0.26);
     }
+    if (escape && calm) {
+      const behind = (ptr.sx + scrollX - s.x) * s.dir < 0;
+      target = !s.run ? .26 : behind && s.modeT % 1.05 < .38 ? -.46 : .06;
+    }
     s.gaze += (target - s.gaze) * Math.min(1, dt * 7);
     if (Math.abs(s.gaze) < 0.004 && !target) s.gaze = 0;
   }
@@ -1349,6 +1438,9 @@
 
   // Going home: jump onto the rim of the open box, wave, hop and drop in
   function putBack() {
+    escape = null;
+    startled = s.loose = false;
+    s.bubble = null;
     if (reduce) { enterBox(); return; }
     busy = true;
     openLid();
@@ -1357,13 +1449,18 @@
     s.intent = null;
     s.spin = 0;
     s.goingHome = true;
-    if (offscreen()) { teleportHome(); return; }
+    if (!hiding && offscreen()) { teleportHome(); return; }
     s.dir = g.cx >= s.x ? 1 : -1;
     const go = () => {
       // Aim for an arc that peaks a little above the rim (or above where he
       // is, if that's higher), and comes down onto it
       const g = boxGeom(), ty = g.top - LEG;
       s.rot = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
+      // Beyond a normal leap the arc would look like a slingshot.
+      if (Math.hypot((g.cx - s.x) / 210, (ty - s.y) / 155) > 1) {
+        launchJet(g.cx - s.x, ty - s.y);
+        return;
+      }
       const apex = Math.max(24, Math.min(s.y, ty) - clamp(Math.abs(g.cx - s.x) * 0.15, 18, 40));
       const T = (Math.sqrt(2 * G * Math.max(0, s.y - apex)) + Math.sqrt(2 * G * Math.max(0, ty - apex))) / G;
       jumpTo(g.cx, ty, Math.max(0.35, T), "rim");
@@ -1371,9 +1468,86 @@
     if (s.mode === "air" || s.mode === "hang" || !s.plat) go();
     else {
       if (s.mode === "sit") stand(s.plat);
-      say("!", 0.4);
-      crouchThen(go, 0.2);
+      if (!hiding) say("!", 0.4);
+      crouchThen(go, hiding ? .11 : .2);
     }
+  }
+
+  // Pop out the pack, lift before banking, then brake just over the lid.
+  function launchJet(dx, dy) {
+    setMode("jet");
+    s.plat = s.target = null;
+    s.vx = s.vy = s.w = 0;
+    s.jet = {
+      x: s.x, y: s.y, rot: s.rot, bank: clamp(Math.abs(dx) / 280, .22, .82),
+      duration: clamp(.48 + Math.hypot(dx, dy) / 800, .75, 1.85),
+      open: 0, power: 0, puff: 0,
+    };
+  }
+
+  function flyJet(dt) {
+    const j = s.jet, g = boxGeom(), t = s.modeT;
+    const k = clamp((t - .15) / j.duration, 0, 1);
+    j.open = smooth(clamp(t / .12, 0, 1)) * smooth(clamp((1 - k) / .12, 0, 1));
+    j.power = smooth(clamp((t - .08) / .12, 0, 1)) * smooth(clamp((.94 - k) / .15, 0, 1));
+    const climb = smooth(clamp(k / .84, 0, 1));
+    const glide = smooth(clamp((k - .09) / .8, 0, 1));
+    const brake = Math.sin(Math.PI * clamp((k - .62) / .32, 0, 1));
+    const bank = Math.sin(Math.PI * clamp(k / .72, 0, 1)) * j.bank;
+    s.rot = j.rot * (1 - smooth(clamp(t / .22, 0, 1))) + s.dir * (bank - .28 * brake);
+    s.x = j.x + (g.cx - j.x) * glide;
+    const rim = g.top - LEG, hover = Math.max(31, rim - 9);
+    s.y = j.y + (hover - j.y) * climb + (rim - hover) * smooth(clamp((k - .84) / .16, 0, 1));
+    if (j.power > .35 && (j.puff -= dt) <= 0) {
+      j.puff = .048;
+      const sn = Math.sin(s.rot), cs = Math.cos(s.rot);
+      parts.push({ kind: "smoke", x: s.x - 6 * s.dir * cs - 13 * sn, y: s.y - 6 * s.dir * sn + 13 * cs,
+        vx: -45 * sn + rand(-9, 9), vy: 45 * cs, life: .26, max: .26 });
+    }
+    if (k >= 1) reachRim();
+  }
+
+  function reachRim() {
+    s.vx = s.vy = s.w = s.rot = 0;
+    s.target = null;
+    if (hiding) { s.target = "box"; setMode("air"); return; }
+    setMode("perch");
+    s.timer = .55;
+    say(pick(["bye!", "night!", "later!"]), .7);
+  }
+
+  function drawJet() {
+    const j = s.jet;
+    if (j.open <= 0) return;
+    ctx.save();
+    ctx.translate(-1, -5);
+    ctx.scale(j.open, j.open);
+    ctx.lineWidth = 1;
+    // A little red tank with a pale band and a flared nozzle.
+    ctx.fillStyle = "#e3342a";
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(-8, -6, 6, 12, 2);
+    else ctx.rect(-8, -6, 6, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = paper;
+    ctx.fillRect(-7.5, -2, 5, 2);
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.moveTo(-7, 6); ctx.lineTo(-3, 6); ctx.lineTo(-2, 9); ctx.lineTo(-8, 9);
+    ctx.fill();
+    if (j.power > 0) {
+      const plume = (12 + 2 * Math.sin(s.t * 63) + Math.sin(s.t * 37)) * j.power;
+      for (const [width, length, color] of [[2.6, plume, "#f65a18"], [1.5, plume * .62, "#ffda52"]]) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(-5 - width, 9);
+        ctx.lineTo(-5 + Math.sin(s.t * 48), 9 + length);
+        ctx.lineTo(-5 + width, 9);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   // Out of sight when called home: blink onto the rim of the box instead
@@ -1409,9 +1583,20 @@
     s.plat = null;
     s.target = null;
     s.spin = 0;
-    busy = false;
+    throws = [];
+    busy = hiding;
     setTimeout(() => {
       closeLid();
+      if (hiding) {
+        hiding = false;
+        box.classList.add("sulking");
+        box.setAttribute("aria-disabled", "true");
+        setTimeout(() => {
+          box.classList.remove("sulking");
+          box.removeAttribute("aria-disabled");
+          busy = false;
+        }, 2800);
+      }
       if (reduce) return;
       box.classList.remove("thump");
       void box.offsetWidth; // restart the animation
@@ -1604,13 +1789,19 @@
     if (s.follow) followCam(dt);
     mood(dt);
     s.hoverT = hovering && dragging == null ? s.hoverT + dt : 0;
-    if (react()) return;
+    if (escape && (s.mode === "walk" || s.mode === "idle")) {
+      ground(dt);
+      evade(dt);
+      return;
+    }
+    if (!escape && !startled && !hiding && react()) return;
 
     switch (s.mode) {
       case "boxed": return;
       case "spring": return riding(dt);
       case "held": return held(dt);
       case "hang": return hang(dt);
+      case "jet": return flyJet(dt);
       case "perch": return perch(dt);
       case "cartwheel": return cartwheel(dt);
       case "climb": return climb();
@@ -1631,7 +1822,9 @@
         return;
       case "land":
         if ((s.timer -= dt) <= 0) {
-          if (s.impact > 1500 && !reduce) { setMode("dizzy"); s.timer = 2.2; say("@#!", 0.8); }
+          if (startled) startEscape();
+          else if (escape) { s.impact = 0; idle("look", Infinity); }
+          else if (s.impact > 1500 && !reduce) { setMode("dizzy"); s.timer = 2.2; say("@#!", 0.8); }
           else afterLanding();
         }
         return;
@@ -1796,11 +1989,15 @@
   }
 
   function air(dt) {
-    const prevFeet = s.y + LEG;
+    const prevFeet = s.y + (s.loose ? lowest(s.rag, s.rot)[0] : LEG);
     s.x += s.vx * dt;
     s.y += s.vy * dt + 0.5 * G * dt * dt; // exact for constant gravity, so jumps land where aimed
     s.vy += G * dt;
-    if (s.spin > 0) {
+    if (s.loose) {
+      // A thrown body carries its angular momentum until contact.
+      s.rot += s.w * dt;
+      s.w *= Math.exp(-.72 * dt);
+    } else if (s.spin > 0) {
       // Flip after letting go of the cursor
       const d = Math.min(s.spin, 14 * dt);
       s.rot += d * s.spinDir;
@@ -1810,6 +2007,7 @@
       s.rot += s.w * dt;
     }
     if (s.target !== "box" && s.target !== "rim" && s.target !== "basket") {
+      if (s.loose && (s.x < floor.l + 2 || s.x > floor.r - 2)) s.w *= -.68;
       if (s.x < floor.l + 2) { s.x = floor.l + 2; s.vx = Math.abs(s.vx) * 0.5; }
       if (s.x > floor.r - 2) { s.x = floor.r - 2; s.vx = -Math.abs(s.vx) * 0.5; }
     }
@@ -1833,11 +2031,7 @@
     if (s.target === "rim") {
       const g = boxGeom();
       if (s.vy > 0 && s.y >= g.top - LEG) {
-        setMode("perch"); // settles onto the rim over a few frames (see perch)
-        s.vx = s.vy = s.w = s.rot = 0;
-        s.target = null;
-        s.timer = 0.55;
-        say(pick(["bye!", "night!", "later!"]), 0.7);
+        reachRim();
       }
       return;
     }
@@ -1851,8 +2045,9 @@
       if (s.vy > 0 && s.y >= mortarGeom().my + 16) { setMode("loaded"); s.aimedT = 0; s.target = null; }
       return;
     }
+    if (s.loose) swingBody(dt, s.vx, s.vy, s.w);
     if (s.vy <= 0) return;
-    const feet = s.y + LEG;
+    const feet = s.y + (s.loose ? lowest(s.rag, s.rot)[0] : LEG);
     if (feet > floor.y + 2) { s.y = floor.y - LEG; land(floor); return; }
     const cands = s.target && s.target !== "cursor" ? [s.target, floor] : [...plats, floor];
     for (const p of cands) {
@@ -1867,6 +2062,12 @@
   function land(p) {
     s.impact = Math.max(s.impact, s.vy);
     s.spin = 0;
+    if (s.loose) {
+      s.plat = p;
+      s.y = surface(p, s.x) - lowest(s.rag, s.rot)[0];
+      startTumble(s.vx, s.vy);
+      return;
+    }
     stand(p);
     if (s.vy > 1100) { s.vy *= -0.3; s.vx *= 0.5; s.plat = null; return; } // bounce
     const free = !s.target, vx = s.vx;
@@ -1889,9 +2090,48 @@
   const RAG = { legs: [[0.7, 0.5], [-0.6, 0.9]], arms: [[2.1, 0.7], [-1.9, 0.5]], lean: 0 };
   const SPLAT = { legs: [[0.15, 0.1], [-0.2, 0.25]], arms: [[2.7, 0.2], [-2.6, -0.2]], lean: 0 };
   const STAND = { legs: [[0.95, 1.7], [0.75, 1.5]], arms: [[0.7, 0.5], [-0.3, 0.5]], lean: 0.25 }; // the crouch he gets up into
+  // The lower spine follows the pelvis. The chest swings about the waist.
+  // Use the same two segments for painting and for contact with the letters.
+  const WAIST = 5;
+  function spine(Q) {
+    const a = Q.lean - (Q.bend || 0);
+    const wx = WAIST * Math.sin(a), wy = -WAIST * Math.cos(a);
+    const sl = Math.sin(Q.lean), cl = Math.cos(Q.lean);
+    return { wx, wy, sl, cl, ox: wx - WAIST * sl, oy: wy + WAIST * cl };
+  }
+
+  function resetWaist() {
+    s.waist = { angle: 0, rate: -s.w * s.dir, spin: s.w };
+    s.rag = RAG;
+  }
+
+  function swingBody(dt, vx, vy, spin) {
+    const b = s.waist;
+    // The hips change direction immediately on impact. The chest lags,
+    // then overshoots, with a soft limit so he can't fold through himself.
+    b.rate -= (spin - b.spin) * s.dir * .72;
+    b.spin = spin;
+    const drag = clamp((vx * Math.cos(s.rot) + vy * Math.sin(s.rot)) * s.dir / 950, -1, 1);
+    const lag = spin * s.dir * .035;
+    const target = -.62 * drag - .52 * lag;
+    const n = Math.max(1, Math.ceil(dt * 120));
+    for (let i = 0; i < n; i++) {
+      b.rate += ((target - b.angle) * 155 - b.rate * 9) * dt / n;
+      b.angle += b.rate * dt / n;
+      if (Math.abs(b.angle) > 1.22) { b.angle = Math.sign(b.angle) * 1.22; b.rate *= -.22; }
+    }
+    const bend = b.angle, t = s.t;
+    s.rag = {
+      bend, lean: .78 * bend,
+      arms: RAG.arms.map(([a, f], i) => [a - drag * .5 + lag - bend * .55, f + .65 * Math.sin(t * 14 + i * 3)]),
+      legs: RAG.legs.map(([a, k], i) => [a - drag * .45 + lag * .6 + bend * .36, Math.max(0, k + .48 * Math.sin(t * 11 + i * 3))]),
+    };
+  }
+
   // Hip, knees, feet, elbows, hands, and the head with its radius
   function posePts(Q) {
-    const pts = [[0, 0, 1]], sh = [Math.sin(Q.lean) * SHOULDER, -Math.cos(Q.lean) * SHOULDER];
+    const { wx, wy, sl, cl, ox, oy } = spine(Q);
+    const pts = [[0, 0, 1], [wx, wy, 1]], sh = [ox + sl * SHOULDER, oy - cl * SHOULDER];
     for (const [th, b] of Q.legs) {
       const k = [THIGH * Math.sin(th), THIGH * Math.cos(th)];
       pts.push([k[0], k[1], 1], [k[0] + SHIN * Math.sin(th - b), k[1] + SHIN * Math.cos(th - b), 1]);
@@ -1900,10 +2140,10 @@
       const e = [sh[0] + UPPER * Math.sin(u), sh[1] + UPPER * Math.cos(u)];
       pts.push([e[0], e[1], 1], [e[0] + FORE * Math.sin(u + f), e[1] + FORE * Math.cos(u + f), 1]);
     }
-    pts.push([Math.sin(Q.lean) * HEAD_Y, -Math.cos(Q.lean) * HEAD_Y, HEAD_R]);
+    pts.push([ox + sl * HEAD_Y, oy - cl * HEAD_Y, HEAD_R]);
     return pts;
   }
-  const mixPose = (A, B, k) => ({ legs: mix(A.legs, B.legs, k), arms: mix(A.arms, B.arms, k), lean: A.lean + (B.lean - A.lean) * k });
+  const mixPose = (A, B, k) => ({ legs: mix(A.legs, B.legs, k), arms: mix(A.arms, B.arms, k), lean: A.lean + (B.lean - A.lean) * k, bend: (A.bend || 0) * (1 - k) });
   // How far below his hip his lowest point is, turned by rot; and whether it's his head
   function lowest(Q, rot) {
     const c = Math.cos(rot), sn = Math.sin(rot), pts = posePts(Q);
@@ -1914,29 +2154,32 @@
     });
     return [low, head];
   }
-  function startTumble(vx) {
+  function startTumble(vx, vy = 0) {
     setMode("tumble");
-    const d = Math.sign(vx);
-    s.dir = d;
-    const sp = Math.min(Math.abs(vx), 950);
+    const d = Math.sign(vx) || Math.sign(s.w) || s.dir;
+    const sp = Math.min(Math.hypot(vx, vy), 1450);
+    // Glancing hits roll; vertical hits fold up almost where they landed.
+    if (!s.loose) { s.loose = true; resetWaist(); }
+    const rebound = clamp(Math.hypot(vx * .34, vy * .32), 190, 435);
+    const spin = clamp(s.w * .65 + d * sp / 96, -22, 22);
+    const head = lowest(s.rag, s.rot)[1];
+    s.waist.rate += (head ? 1 : -1) * d * s.dir * clamp(sp / 72, 8, 19);
     s.tb = {
-      phase: "flop", d, vx: d * sp * rand(0.65, 0.85), vy: -clamp(sp * 0.45, 300, 460) * rand(0.9, 1.25),
-      w: d * clamp(sp / 55, 10, 16) * rand(0.8, 1.35), hops: 0, max: (sp > 800 ? 3 : 2) + (chance(0.35) ? 1 : 0),
-      Q: RAG, T: 0, r0: 0, r1: 0,
-      fl: [rand(0.8, 1.3), rand(0.8, 1.3), rand(0, 6), rand(0.35, 0.55)], // how his limbs flail this time
+      phase: "flop", vx: clamp(vx * .75, -840, 840), vy: -rebound,
+      w: spin, hops: 0, max: sp > 900 ? 3 : 2,
+      Q: s.rag, T: 0, r0: 0, r1: 0,
     };
-    say(pick(["oof", "AAA", "whoa!", "WAAA", "nooo"]), 0.6);
+    s.vx = s.vy = s.w = 0;
   }
   function tumble(dt) {
-    const T = s.tb, d = T.d, p = s.plat;
-    const gy = surface(p, s.x, 6);
+    const T = s.tb, p = s.plat;
     if (T.phase === "flop") {
-      T.vy += G * dt;
       s.x += T.vx * dt;
-      s.y += T.vy * dt;
+      s.y += T.vy * dt + .5 * G * dt * dt;
+      T.vy += G * dt;
       s.rot += T.w * dt;
       const [lo, hi] = p.floor ? bounds(p) : [p.l - 3, p.r + 3];
-      if (p.floor && (s.x < lo || s.x > hi)) { s.x = clamp(s.x, lo, hi); T.vx *= -0.4; }
+      if (p.floor && (s.x < lo || s.x > hi)) { s.x = clamp(s.x, lo, hi); T.vx *= -0.4; T.w *= -.65; }
       else if (!p.floor && (s.x < lo || s.x > hi)) {
         // Flopped off the end of the line
         s.rot = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
@@ -1944,24 +2187,28 @@
         s.vx = T.vx; s.vy = T.vy; s.w = T.w * 0.5;
         return;
       }
-      const [low, head] = lowest(RAG, s.rot);
+      swingBody(dt, T.vx, T.vy, T.w);
+      T.Q = s.rag;
+      const gy = surface(p, s.x, 6);
+      const [low, head] = lowest(s.rag, s.rot);
       if (s.y + low >= gy) {
         s.y = gy - low;
         if (T.vy > 0) {
           // Bounce: lower, slower, and the spin knocked about
           T.hops++;
-          if (head && T.hops <= 2 && chance(0.5)) say(pick(["bonk", "ow", "oof"]), 0.5);
+          s.waist.rate += (head ? 1 : -1) * Math.sign(T.w) * s.dir * Math.min(16, T.vy / 24);
+          if (head) T.w *= -.65;
           for (let i = 0; i < 4; i++) parts.push({ kind: "dirt", x: s.x, y: gy, vx: rand(-60, 60), vy: -rand(40, 120), life: 0.35, max: 0.35 });
-          T.vx *= rand(0.6, 0.85);
-          T.vy = -Math.max(T.vy * 0.55, 300 * Math.pow(0.6, T.hops)) * rand(0.85, 1.3); // the spin's bumps eat his fall, so bounce on regardless
-          if (chance(0.15)) T.vy *= 1.35; // a big bonk now and then
-          T.w = d * clamp(Math.abs(T.vx) / 40, 4, 14) * rand(0.7, 1.4);
-          if (chance(0.25)) T.w *= -0.7; // knocked spinning the other way
-          if (Math.abs(T.vx) < 100 || T.hops > T.max) {
+          T.vx *= .78;
+          T.vy *= head ? -.58 : -.48;
+          T.w = T.w * .72 + T.vx / 105;
+          if (Math.abs(T.vy) < 75 || T.hops >= T.max) {
+            s.loose = false;
             // Down for the count: settles onto his back or front, whichever is nearer
             const r = Math.atan2(Math.sin(s.rot), Math.cos(s.rot));
             T.phase = "settle"; T.T = 0; T.r0 = r; T.r1 = r >= 0 ? Math.PI / 2 : -Math.PI / 2;
-            if (T.hops >= 3 && chance(0.6)) s.impact = Math.max(s.impact, 1600); // dizzy once he's up
+            T.slideTime = clamp(Math.abs(T.vx) / 520, .34, .74);
+            T.from = T.Q;
           }
         }
       }
@@ -1970,13 +2217,26 @@
     T.T += dt;
     let Q;
     if (T.phase === "settle") {
-      // Slumps flat, sliding to a stop
-      const k = smooth(clamp(T.T / 0.3, 0, 1));
+      // Flatten first, then coast on his belly until friction wins.
+      const k = smooth(clamp(T.T / .34, 0, 1));
       s.rot = T.r0 + (T.r1 - T.r0) * k;
-      T.vx *= Math.max(0, 1 - 8 * dt);
-      s.x = clamp(s.x + T.vx * dt, ...bounds(p));
-      Q = T.Q = mixPose(RAG, SPLAT, k);
-      if (T.T >= 0.3) { T.phase = "lie"; T.T = 0; T.lieFor = rand(0.6, 1.2); if (chance(0.55)) say(pick(["ugh", "...", "ow", "i'm ok", "x_x"]), 0.9); }
+      const v = T.vx * Math.max(0, 1 - T.T / T.slideTime);
+      const x = s.x + v * dt;
+      const [lo, hi] = bounds(p);
+      s.x = clamp(x, lo, hi);
+      Q = T.Q = mixPose(T.from, SPLAT, k);
+      if (x !== s.x) {
+        if (!p.floor && Math.abs(v) > 105) {
+          fallFree();
+          s.vx = v; s.vy = 0; s.w = Math.sign(v) * 7;
+          s.loose = true;
+          resetWaist();
+          s.rag = Q;
+          return;
+        }
+        T.vx = 0;
+      }
+      if (T.T >= T.slideTime) { T.phase = "lie"; T.T = 0; T.lieFor = clamp(s.impact / 1700, .38, .85); }
     } else if (T.phase === "lie") {
       Q = T.Q = SPLAT;
       if (T.T >= T.lieFor) { T.phase = "up"; T.T = 0; }
@@ -1993,13 +2253,13 @@
         return;
       }
     }
-    s.y = gy - lowest(Q, s.rot)[0];
+    s.y = surface(p, s.x, 6) - lowest(Q, s.rot)[0];
   }
 
   // ---- Skidding to a stop after being thrown onto a line ----
   // Sliding friction slows him at a steady rate, so faster throws skid further.
   // He lands in a deep crouch that eases up as he slows, kicking up dust.
-  const SLIDE_MIN = 70, SLIDE_DECEL = 1300, SLIDE_MAX = 700;
+  const SLIDE_MIN = 70, SLIDE_DECEL = 540, SLIDE_MAX = 700;
   function startSlide(vx) {
     setMode("slide");
     s.vx = clamp(vx, -SLIDE_MAX, SLIDE_MAX);
@@ -2010,7 +2270,7 @@
   function slide(dt) {
     const v = Math.max(0, Math.abs(s.vx) - SLIDE_DECEL * dt), d = Math.sign(s.vx);
     const [lo, hi] = bounds(s.plat);
-    const nx = s.x + d * v * dt;
+    const nx = s.x + (s.vx + d * v) * .5 * Math.min(dt, Math.abs(s.vx) / SLIDE_DECEL);
     // Ran out of line while still moving
     if (!s.plat.floor && (nx < lo || nx > hi)) {
       if (v > 220) { s.x = clamp(nx, lo - 4, hi + 4); fallFree(); s.vx = d * v * 0.8; s.vy = -60; say(pick(["nooo", "aaa!"]), 0.7); return; }
@@ -2345,17 +2605,10 @@
         P.ground = false;
         P.head = [0, 0];
         const T = s.tb;
-        if (!T || T.phase === "flop") {
-          // Limbs flung about, trailing the spin
-          const fl = (T && T.fl) || [1, 1, 0, 0.35], j = (a, b) => fl[3] * Math.sin(t * a + b + fl[2]);
-          P.legs = RAG.legs.map(([th, b], i) => [th + j((11 + i * 3) * fl[0], i), Math.max(0, b + j((9 + i * 2) * fl[1], 2 + i))]);
-          P.arms = RAG.arms.map(([u, f], i) => [u + j((13 + i * 4) * fl[1], 1 + i), f + j((8 + i * 3) * fl[0], i)]);
-          P.lean = RAG.lean;
-        } else {
-          P.legs = T.Q.legs.map((l) => [...l]);
-          P.arms = T.Q.arms.map((a) => [...a]);
-          P.lean = T.Q.lean;
-          if (T.phase === "lie") P.legs[1][1] += 0.25 * Math.max(0, Math.sin(s.t * 9)); // a feeble twitch
+        Object.assign(P, T.Q);
+        if (T.phase === "lie") {
+          P.legs = T.Q.legs.map(l => [...l]);
+          P.legs[1][1] += .25 * Math.max(0, Math.sin(s.t * 9));
         }
         break;
       }
@@ -2384,7 +2637,9 @@
       case "air":
         P.ground = false;
         P.head = [0, 0];
-        if (s.target === "box") {
+        if (s.loose) {
+          Object.assign(P, s.rag);
+        } else if (s.target === "box") {
           // Hands up, feet together, straight down into the box
           P.legs = [[0.04, 0], [-0.04, 0]];
           P.arms = [[2.2, 0.2], [-2.2, -0.2]];
@@ -2437,6 +2692,14 @@
         P.arms = [[1.7, 0.3], [-1.7, -0.3]];
         P.head = [0, 0];
         break;
+      case "jet": {
+        P.ground = false;
+        const power = s.jet.power, flutter = .11 * Math.sin(t * 16);
+        P.legs = [[.42 * power, (.92 + flutter) * power], [-.32 * power, (.54 - flutter) * power]];
+        P.arms = [[.65, 1.42], [.36, 1.6]];
+        P.head = [-.6 * power, .45 * power];
+        break;
+      }
       case "perch": {
         // Standing on the rim, waving goodbye
         P.head = [0, 0];
@@ -2461,6 +2724,11 @@
         }
         break;
       }
+    }
+    if (escape && s.run && s.gaze < -.12) {
+      // The shoulders unwind a fraction before the head looks back.
+      P.lean += s.gaze * .65;
+      P.head[0] += s.gaze * 4;
     }
     // Tired: shoulders forward, head hangs a little
     const slump = clamp((0.4 - s.energy) / 0.4, 0, 1);
@@ -2624,7 +2892,7 @@
     // that straight reads as walking tall; without it, the hips riding even
     // half a pixel low shows as a deeply bent knee on legs this short.
     walk: { len: 19, duty: 0.6, lift: 2.9, reach: 0.998, slack: 0.6, dip: 0.6 },
-    run: { len: 36, duty: 0.4, lift: 5, reach: 0.975, slack: 0.8, dip: 1.4 },
+    run: { len: 34, duty: 0.38, lift: 3.5, reach: 0.996, slack: 0.8, dip: 0.95 },
   };
   const PLANTED = ["stand", "look", "wave", "scratch", "shell", "present", "read", "sneeze", "peek", "point", "yawn", "pet"];
   const gaitOn = () => s.plat && !s.rot && (s.mode === "walk" || (s.mode === "idle" && PLANTED.includes(s.kind)));
@@ -2648,7 +2916,7 @@
     const fx = best ? best[0] : x;
     return [fx, surface(p, fx, 1)];
   }
-  function gaitSpeed() { return (s.intent === "mortar" ? WALK * 1.8 : s.run ? RUN : WALK) * (0.72 + 0.4 * s.energy); }
+  function gaitSpeed() { return escape && s.run ? RUN * 1.45 : (s.intent === "mortar" ? WALK * 1.8 : s.run ? RUN : WALK) * (0.72 + 0.4 * s.energy); }
   function gaitStart() {
     const P = s.lastP && s.t - s.lastPT < 0.2 ? s.lastP : null;
     const feet = [0, 1].map((i) => {
@@ -2787,9 +3055,11 @@
     // its knee giving, then rises over it
     if (walking) {
       g.landT = (g.landT ?? 1) + dt;
-      want += cfg.dip * Math.sin(Math.PI * clamp(g.landT / 0.24, 0, 1));
+      // On a sprint, finish absorbing the impact before the toe pushes off.
+      const dipTime = s.run ? duty * len / speed : 0.24;
+      want += cfg.dip * Math.sin(Math.PI * clamp(g.landT / dipTime, 0, 1));
     }
-    const W = 45;
+    const W = s.run ? 65 : 45;
     for (let n = Math.ceil(dt * 120), h = dt / Math.max(1, n); n-- > 0; ) {
       g.hv += (W * W * (want - g.hy) - 2 * W * g.hv) * h;
       g.hy += g.hv * h;
@@ -3064,10 +3334,12 @@
     ctx.lineWidth = 2;
     ctx.lineCap = ctx.lineJoin = "round";
 
-    const sl = Math.sin(P.lean), cl = Math.cos(P.lean);
+    if (s.mode === "jet") drawJet();
+    const { wx, wy, sl, cl, ox: spineX, oy: spineY } = spine(P);
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(sl * NECK, -cl * NECK);
+    if (P.bend) ctx.lineTo(wx, wy);
+    ctx.lineTo(spineX + sl * NECK, spineY - cl * NECK);
     for (const [th, b] of P.legs) {
       const kx = THIGH * Math.sin(th), ky = THIGH * Math.cos(th);
       ctx.moveTo(0, 0);
@@ -3079,7 +3351,7 @@
     // Arms go behind the big head, except when his hands are meant to be at
     // it (scratching, chin in hand), swinging from the cursor, or working the
     // hook. Climbing, a high hand's arm starts higher up, out of sight.
-    const shx = sl * SHOULDER, shy = -cl * SHOULDER;
+    const shx = spineX + sl * SHOULDER, shy = spineY - cl * SHOULDER;
     const root = (i) => { const l = (P.lift && P.lift[i]) || 0; return [shx + sl * l, shy - cl * l]; };
     const arms = () => {
       ctx.lineWidth = 2;
@@ -3095,7 +3367,7 @@
     const gripping = s.mode === "hang" || (s.mode === "hook" && s.hk && s.hk.ph !== "rope") || (s.mode === "idle" && ["scratch", "read", "sneeze"].includes(s.kind));
     if (!gripping) arms();
 
-    const hx = sl * HEAD_Y + P.head[0], hy = -cl * HEAD_Y + P.head[1];
+    const hx = spineX + sl * HEAD_Y + P.head[0], hy = spineY - cl * HEAD_Y + P.head[1];
     const photo = faceImg();
     // The head tips a little toward whatever he's watching, about the chin
     ctx.save();
@@ -3319,18 +3591,25 @@
   const ptr = { sx: null, sy: null, hist: [], downT: 0, downX: 0, downY: 0 };
   function pointerVelocity() {
     const now = performance.now();
-    while (ptr.hist.length > 1 && now - ptr.hist[0].t > 80) ptr.hist.shift();
-    const a = ptr.hist[0];
-    const dt = a ? (now - a.t) / 1000 : 0;
-    if (dt <= 0.008) return { vx: 0, vy: 0 };
+    while (ptr.hist.length > 1 && now - ptr.hist[1].t >= 80) ptr.hist.shift();
+    // Retain the sample just before the window, even after a long hold.
+    const a = ptr.hist[0], last = ptr.hist[ptr.hist.length - 1];
+    if (!a || now - last.t > 80) return { vx: 0, vy: 0 };
+    const dt = clamp((now - a.t) / 1000, .012, .08);
     return { vx: (ptr.sx - a.x) / dt, vy: (ptr.sy - a.y) / dt };
   }
 
   function hit(cx, cy) {
-    if (s.mode === "boxed" || s.mode === "loaded") return false;
+    if (hiding || s.mode === "boxed" || s.mode === "loaded") return false;
     const dx = cx + scrollX - s.x, dy = cy + scrollY - s.y;
     const c = Math.cos(-s.rot), sn = Math.sin(-s.rot);
     const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+    // Keep the face grabbable even when the chest swings out past the hips.
+    const q = s.mode === "tumble" ? s.tb.Q : s.loose ? s.rag : null;
+    if (q) {
+      const { ox, oy, sl, cl } = spine(q);
+      if (Math.hypot(lx * s.dir - ox - sl * HEAD_Y, ly - oy + cl * HEAD_Y) < HEAD_R + 2) return true;
+    }
     return Math.abs(lx) < 12 && ly > -23 && ly < 15;
   }
 
@@ -3344,6 +3623,10 @@
   }
 
   function grab(x, y) {
+    escape = null;
+    startled = s.loose = false;
+    s.impact = 0;
+    s.tb = null;
     wake();
     track(x, y);
     setMode("held");
@@ -3388,7 +3671,8 @@
       const { vx, vy } = pointerVelocity();
       s.vx = clamp(vx, -2500, 2500);
       s.vy = clamp(vy, -2500, 2500);
-      if (Math.hypot(vx, vy) > 1200) { say("wheee", 0.8); s.energy = Math.min(1, s.energy + 0.35); }
+      const speed = Math.hypot(s.vx, s.vy);
+      if (!reduce && speed >= HARD_THROW) thrown(speed);
       else if (s.limp) say("finally", 0.9);
     }
     dragging = null;
@@ -3416,7 +3700,12 @@
     ptr.link = e.target.closest && e.target.closest("main a, .now a, .links a");
   }, true);
 
-  const end = (e) => { if (dragging === e.pointerId) release(); };
+  const end = (e) => {
+    if (dragging !== e.pointerId) return;
+    if (e.type === "pointerup" && (e.clientX !== ptr.sx || e.clientY !== ptr.sy)) drag(e.clientX, e.clientY);
+    else if (e.type === "pointercancel") ptr.hist = [];
+    release();
+  };
   addEventListener("pointerup", end, true);
   addEventListener("pointercancel", end, true);
 

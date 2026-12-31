@@ -72,3 +72,42 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
   35% { transform: scale(1.1, .86); }
   70% { transform: scale(.96, 1.05); }
 }
+/* Give the lid time to shut before he speaks from inside. */
+.toybox.sulking { cursor: default; }
+.box-speech { display: none; }
+.toybox.sulking .box-speech {
+  display: block;
+  position: absolute;
+  left: calc(50% - 3px);
+  bottom: calc(100% + 7px);
+  --outline: #888;
+  padding: 2px 7px;
+  border: .5px solid var(--outline);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 500 10px/14px var(--sans);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: mutter 2.3s .38s both;
+}
+.box-speech::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  background: var(--bg);
+  border: solid var(--outline);
+  border-width: 0 .5px .5px 0;
+  transform: skewX(-38deg) rotate(45deg);
+}
+@media (max-width: 340px) {
+  .toybox.sulking .box-speech { left: -18px; }
+  .box-speech::after { left: 35px; }
+}
+@keyframes mutter {
+  0%, 100% { opacity: 0; transform: translateY(3px); }
+  7%, 87% { opacity: 1; transform: translateY(0); }
+}
